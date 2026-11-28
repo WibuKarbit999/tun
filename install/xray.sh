@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo -e "${YELLOW}[5/5] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
+bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install > /dev/null 2>&1
+
+DEFAULT_UUID=$(xray uuid)
+SS_PASS=$(cat /proc/sys/kernel/random/uuid | tr -d '-' | head -c 16)
+cat <<EOF > /usr/local/etc/xray/config.json
+{
+  "log": { "loglevel": "none" },
+  "stats": {},
+  "api": { "tag": "api", "services": ["StatsService", "HandlerService"] },
+  "policy": {
+    "levels": { "0": { "statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true } },
+    "system": { "statsInboundUplink": true, "statsInboundDownlink": true }
+  },
+  "routing": { "rules": [{ "type": "field", "inboundTag": ["api"], "outboundTag": "api" }] },
+  "inbounds": [
+    { "port": 10086, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/vless" } }, "tag": "vless-ws" },
+    { "port": 10087, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/vmess" } }, "tag": "vmess-ws" },
+    { "port": 10088, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/trojan" } }, "tag": "trojan-ws" },
+    { "port": 10090, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "vless-grpc" } }, "tag": "vless-grpc" },
+    { "port": 10091, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "vmess-grpc" } }, "tag": "vmess-grpc" },
+    { "port": 10092, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "trojan-grpc" } }, "tag": "trojan-grpc" },
+    { "port": 10093, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/vless-hu" } }, "tag": "vless-hu" },
+    { "port": 10094, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/vmess-hu" } }, "tag": "vmess-hu" },
+    { "port": 10095, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/trojan-hu" } }, "tag": "trojan-hu" },
+    { "port": 10096, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vless-xhttp", "mode": "auto" } }, "tag": "vless-xhttp" },
+    { "port": 10097, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vmess-xhttp", "mode": "auto" } }, "tag": "vmess-xhttp" },
+    { "port": 10098, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/trojan-xhttp", "mode": "auto" } }, "tag": "trojan-xhttp" },
+    { "port": 8388, "listen": "0.0.0.0", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305" }], "network": "tcp,udp" }, "tag": "shadowsocks" },
+    { "listen": "127.0.0.1", "port": 10085, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" }, "tag": "api" }
+  ],
+  "outbounds": [{ "protocol": "freedom", "tag": "direct" }]
+}
+EOF
+
+mkdir -p /etc/systemd/system/xray.service.d
+cat <<'EOF' > /etc/systemd/system/xray.service.d/20-ratelimit.conf
+[Unit]
+StartLimitIntervalSec=0
+EOF
+systemctl daemon-reload
+systemctl reset-failed xray 2>/dev/null || true
+systemctl restart xray
+
+mkdir -p /etc/tunnel/usage
+if [[ ! -f /etc/tunnel/config.conf ]]; then
+    ISP_VAL=$(curl -s4 --max-time 4 https://ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //' || true)
+    cat <<CONFEOF > /etc/tunnel/config.conf
+CLIENT_NAME="wibukarbit"
+THEME="blue"
+LIMIT_IP_ENABLED=1
+LIMIT_QUOTA_ENABLED=1
+AUTO_KILL_LOCK=0
+ISP_CACHE="${ISP_VAL}"
+CONFEOF
+fi
+touch /etc/tunnel/ssh-accounts.db /usr/local/etc/xray/accounts.db
+
+cp "${REPO_DIR}/menu/ssh-mgr" /usr/local/bin/ssh-mgr
+cp "${REPO_DIR}/menu/xray-mgr" /usr/local/bin/xray-mgr
+cp "${REPO_DIR}/menu/limit-guard" /usr/local/bin/limit-guard
+cp "${REPO_DIR}/menu/menu" /usr/bin/menu
+chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/bin/menu
+
+/usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+
+cat <<'CRON' > /etc/cron.d/tunnel-limit-guard
+* * * * * root /usr/local/bin/limit-guard >/dev/null 2>&1
+@reboot root /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1
+CRON

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+CONF="/etc/tunnel/config.conf"
+SSH_DB="/etc/tunnel/ssh-accounts.db"
+XRAY_DB="/usr/local/etc/xray/accounts.db"
+USAGE_DIR="/etc/tunnel/usage"
+LOG_FILE="/var/log/tunnel-limit.log"
+
+[[ -f "$CONF" ]] && source "$CONF"
+LIMIT_IP_ENABLED=${LIMIT_IP_ENABLED:-1}
+LIMIT_QUOTA_ENABLED=${LIMIT_QUOTA_ENABLED:-1}
+AUTO_KILL_LOCK=${AUTO_KILL_LOCK:-0}
+
+mkdir -p "$USAGE_DIR"
+touch "$SSH_DB" "$XRAY_DB" "$LOG_FILE"
+
+log_event() {
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
+}
+
+NOW=$(date +%s)
+
+# 1. SSH Quota Accounting + Enforcement
+/usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+
+while IFS='|' read -r user _ exp lip qgb st; do
+    [[ -z "$user" ]] && continue
+    lip=${lip:-0}; qgb=${qgb:-0}; st=${st:-ACTIVE}
+
+    # Check expiry
+    if [[ "$exp" -le "$NOW" && "$st" == "ACTIVE" ]]; then
+        /usr/local/bin/ssh-mgr lock "$user" "EXPIRED" >/dev/null 2>&1 || true
+        log_event "SSH EXPIRED locked: $user"
+        continue
+    fi
+
+    [[ "$st" != "ACTIVE" ]] && continue
+
+    # Quota check
+    if [[ "$LIMIT_QUOTA_ENABLED" -eq 1 && "$qgb" -gt 0 ]]; then
+        uf="${USAGE_DIR}/ssh_${user}.bytes"
+        used=$([[ -f "$uf" ]] && cat "$uf" 2>/dev/null || echo 0)
+        max_b=$((qgb * 1073741824))
+        if [[ "$used" -ge "$max_b" ]]; then
+            /usr/local/bin/ssh-mgr lock "$user" "LOCKED_QUOTA" >/dev/null 2>&1 || true
+            log_event "SSH QUOTA EXCEEDED locked: $user (${used}/${max_b} bytes)"
+            continue
+        fi
+    fi
+
+    # IP limit check (SSH active processes + OpenVPN connected clients)
+    if [[ "$LIMIT_IP_ENABLED" -eq 1 && "$lip" -gt 0 ]]; then
+        ssh_cnt=$(pgrep -c -u "$user" sshd 2>/dev/null || echo 0)
+        ovpn_cnt=0
+        if [[ -f /var/log/openvpn/openvpn-status.log ]]; then
+            ovpn_cnt=$(grep -c "^CLIENT_LIST,${user}," /var/log/openvpn/openvpn-status.log 2>/dev/null || echo 0)
+        fi
+        total_cnt=$((ssh_cnt + ovpn_cnt))
+        if [[ "$total_cnt" -gt "$lip" ]]; then
+            pkill -9 -u "$user" 2>/dev/null || true
+            if [[ "$AUTO_KILL_LOCK" -eq 1 ]]; then
+                /usr/local/bin/ssh-mgr lock "$user" "LOCKED_IP" >/dev/null 2>&1 || true
+                log_event "SSH IP LIMIT EXCEEDED locked: $user (${total_cnt}/${lip})"
+            else
+                log_event "SSH IP LIMIT EXCEEDED kicked: $user (${total_cnt}/${lip})"
+            fi
+        fi
+    fi
+done < <(cat "$SSH_DB")
+
+# 2. Xray Quota Accounting + Enforcement
+/usr/local/bin/xray-mgr cleanup >/dev/null 2>&1 || true
+
+if systemctl is-active xray >/dev/null 2>&1; then
+    # Traffic stats query & reset
+    STATS_JSON=$(xray api statsquery --server=127.0.0.1:10085 -pattern "user>>>" -reset 2>/dev/null || true)
+    if [[ -n "$STATS_JSON" ]]; then
+        while IFS='|' read -r email bytes; do
+            [[ -z "$email" || -z "$bytes" || "$bytes" -eq 0 ]] && continue
+            uf="${USAGE_DIR}/xray_${email}.bytes"
+            prev=$([[ -f "$uf" ]] && cat "$uf" 2>/dev/null || echo 0)
+            echo $((prev + bytes)) > "$uf"
+        done < <(printf '%s' "$STATS_JSON" | jq -r '.stat[]? | select(.value != null) | "\(.name | split(">>>")[1])|\(.value)"' 2>/dev/null || true)
+    fi
+
+    # Online IP map per email
+    ONLINE_JSON=$(xray api statsonlineiplist --server=127.0.0.1:10085 -all 2>/dev/null || true)
+    NEED_XRAY_KICK=0
+
+    while IFS='|' read -r proto user uid exp lip qgb st; do
+        [[ -z "$proto" ]] && continue
+        lip=${lip:-0}; qgb=${qgb:-0}; st=${st:-ACTIVE}
+        [[ "$st" != "ACTIVE" ]] && continue
+        email="${proto}_${user}"
+
+        # Quota check
+        if [[ "$LIMIT_QUOTA_ENABLED" -eq 1 && "$qgb" -gt 0 ]]; then
+            uf="${USAGE_DIR}/xray_${email}.bytes"
+            used=$([[ -f "$uf" ]] && cat "$uf" 2>/dev/null || echo 0)
+            max_b=$((qgb * 1073741824))
+            if [[ "$used" -ge "$max_b" ]]; then
+                /usr/local/bin/xray-mgr lock "$proto" "$user" "LOCKED_QUOTA" >/dev/null 2>&1 || true
+                log_event "XRAY QUOTA EXCEEDED locked: ${email} (${used}/${max_b} bytes)"
+                continue
+            fi
+        fi
+
+        # IP limit check
+        if [[ "$LIMIT_IP_ENABLED" -eq 1 && "$lip" -gt 0 && -n "$ONLINE_JSON" ]]; then
+            ip_cnt=$(printf '%s' "$ONLINE_JSON" | jq -r --arg em "$email" '([.users[]? | select(.email == $em) | (.ips // {} | length)] | add) // 0' 2>/dev/null || echo 0)
+            if [[ "$ip_cnt" -gt "$lip" ]]; then
+                if [[ "$AUTO_KILL_LOCK" -eq 1 ]]; then
+                    /usr/local/bin/xray-mgr lock "$proto" "$user" "LOCKED_IP" >/dev/null 2>&1 || true
+                    log_event "XRAY IP LIMIT EXCEEDED locked: ${email} (${ip_cnt}/${lip})"
+                else
+                    NEED_XRAY_KICK=1
+                    log_event "XRAY IP LIMIT EXCEEDED kicked: ${email} (${ip_cnt}/${lip})"
+                fi
+            fi
+        fi
+    done < <(cat "$XRAY_DB")
+
+    if [[ "$NEED_XRAY_KICK" -eq 1 ]]; then
+        systemctl reset-failed xray >/dev/null 2>&1 || true
+        systemctl restart xray >/dev/null 2>&1 || true
+    fi
+fi

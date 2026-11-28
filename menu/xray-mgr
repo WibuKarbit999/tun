@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_PATH="/usr/local/etc/xray/config.json"
+DB_PATH="/usr/local/etc/xray/accounts.db"
+NGINX_CONF="/etc/nginx/sites-available/tunneling"
+USAGE_DIR="/etc/tunnel/usage"
+
+mkdir -p "$USAGE_DIR"
+
+get_tags() {
+    case "$1" in
+        vmess|vless|trojan) echo "${1}-ws ${1}-grpc ${1}-hu ${1}-xhttp" ;;
+        *) echo "Protokol tidak valid: $1" >&2; exit 1 ;;
+    esac
+}
+
+get_host() {
+    local domain=""
+    if [[ -f "$NGINX_CONF" ]]; then
+        domain=$(grep -oP 'server_name\s+\K[^;\s_]+' "$NGINX_CONF" 2>/dev/null | head -n1 || true)
+    fi
+    if [[ -n "$domain" && "$domain" != "yourdomain.com" ]]; then
+        echo "$domain"
+        return
+    fi
+    local ip
+    ip=$(curl -s4 --max-time 5 icanhazip.com 2>/dev/null || true)
+    echo "${ip:-127.0.0.1}"
+}
+
+restart_xray() {
+    systemctl reset-failed xray >/dev/null 2>&1 || true
+    systemctl restart xray
+}
+
+fmt_bytes_gb() {
+    awk -v bytes="${1:-0}" 'BEGIN { printf "%.2f", bytes / 1073741824 }'
+}
+
+get_usage_bytes() {
+    local f="${USAGE_DIR}/xray_${1}_${2}.bytes"
+    [[ -f "$f" ]] && cat "$f" 2>/dev/null || echo 0
+}
+
+add_to_config() {
+    local proto="$1" user="$2" uid="$3"
+    local tags_json email tmp
+    tags_json=$(jq -cn --arg p "$proto" '[($p+"-ws"), ($p+"-grpc"), ($p+"-hu"), ($p+"-xhttp")]')
+    email="${proto}_${user}"
+    tmp=$(mktemp)
+    case "$proto" in
+        vless)
+            jq --argjson tags "$tags_json" --arg uid "$uid" --arg email "$email" '
+                .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .id != $uid)] + [{"id": $uid, "level": 0, "email": $email}]) else . end)
+            ' "$CONFIG_PATH" > "$tmp"
+            ;;
+        vmess)
+            jq --argjson tags "$tags_json" --arg uid "$uid" --arg email "$email" '
+                .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .id != $uid)] + [{"id": $uid, "alterId": 0, "email": $email}]) else . end)
+            ' "$CONFIG_PATH" > "$tmp"
+            ;;
+        trojan)
+            jq --argjson tags "$tags_json" --arg uid "$uid" --arg email "$email" '
+                .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .password != $uid)] + [{"password": $uid, "level": 0, "email": $email}]) else . end)
+            ' "$CONFIG_PATH" > "$tmp"
+            ;;
+    esac
+    mv "$tmp" "$CONFIG_PATH"
+    chmod 644 "$CONFIG_PATH"
+}
+
+remove_from_config() {
+    local proto="$1" uid="${2:-}" user="${3:-}"
+    local tags_json email tmp
+    tags_json=$(jq -cn --arg p "$proto" '[($p+"-ws"), ($p+"-grpc"), ($p+"-hu"), ($p+"-xhttp")]')
+    email="${proto}_${user}"
+    tmp=$(mktemp)
+    if [[ "$proto" == "trojan" ]]; then
+        jq --argjson tags "$tags_json" --arg uid "$uid" --arg email "$email" --arg user "$user" '
+            .inbounds |= map(
+                if (.tag as $t | $tags | index($t)) then
+                    .settings.clients |= map(select(
+                        (($uid == "" or .password != $uid) and ($user == "" or (.email != $email and .email != $user)))
+                    ))
+                else . end
+            )
+        ' "$CONFIG_PATH" > "$tmp"
+    else
+        jq --argjson tags "$tags_json" --arg uid "$uid" --arg email "$email" --arg user "$user" '
+            .inbounds |= map(
+                if (.tag as $t | $tags | index($t)) then
+                    .settings.clients |= map(select(
+                        (($uid == "" or .id != $uid) and ($user == "" or (.email != $email and .email != $user)))
+                    ))
+                else . end
+            )
+        ' "$CONFIG_PATH" > "$tmp"
+    fi
+    if ! cmp -s "$tmp" "$CONFIG_PATH"; then
+        mv "$tmp" "$CONFIG_PATH"
+        chmod 644 "$CONFIG_PATH"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+vmess_b64() {
+    local ps="$1" host="$2" port="$3" uid="$4" net="$5" path="$6" tls="$7"
+    local j
+    if [[ "$tls" == "tls" ]]; then
+        j=$(jq -cn --arg ps "$ps" --arg add "$host" --arg port "$port" --arg id "$uid" --arg net "$net" --arg path "$path" \
+            '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",scy:"auto",net:$net,type:"none",host:$add,path:$path,tls:"tls",sni:$add}')
+    else
+        j=$(jq -cn --arg ps "$ps" --arg add "$host" --arg port "$port" --arg id "$uid" --arg net "$net" --arg path "$path" \
+            '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",scy:"auto",net:$net,type:"none",host:$add,path:$path,tls:""}')
+    fi
+    printf 'vmess://%s' "$(printf '%s' "$j" | base64 -w 0)"
+}
+
+build_links() {
+    local proto="$1" user="$2" uid="$3" host="$4"
+    local p_ws="/${proto}" p_grpc="${proto}-grpc" p_hu="/${proto}-hu" p_xhttp="/${proto}-xhttp"
+    case "$proto" in
+        vless)
+            LINK_WS_TLS="vless://${uid}@${host}:443?type=ws&path=%2F${proto}&security=tls&sni=${host}#${user}-VLESS-WS-TLS"
+            LINK_WS_HTTP="vless://${uid}@${host}:80?type=ws&path=%2F${proto}&security=none#${user}-VLESS-WS-HTTP"
+            LINK_GRPC="vless://${uid}@${host}:443?type=grpc&serviceName=${p_grpc}&mode=gun&security=tls&sni=${host}#${user}-VLESS-gRPC"
+            LINK_HU_TLS="vless://${uid}@${host}:443?type=httpupgrade&path=%2F${proto}-hu&security=tls&sni=${host}#${user}-VLESS-HU-TLS"
+            LINK_HU_HTTP="vless://${uid}@${host}:80?type=httpupgrade&path=%2F${proto}-hu&security=none#${user}-VLESS-HU-HTTP"
+            LINK_XHTTP_TLS="vless://${uid}@${host}:443?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=tls&sni=${host}#${user}-VLESS-XHTTP-TLS"
+            LINK_XHTTP_HTTP="vless://${uid}@${host}:80?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=none#${user}-VLESS-XHTTP-HTTP"
+            ;;
+        trojan)
+            LINK_WS_TLS="trojan://${uid}@${host}:443?type=ws&path=%2F${proto}&security=tls&sni=${host}#${user}-Trojan-WS-TLS"
+            LINK_WS_HTTP="trojan://${uid}@${host}:80?type=ws&path=%2F${proto}&security=none#${user}-Trojan-WS-HTTP"
+            LINK_GRPC="trojan://${uid}@${host}:443?type=grpc&serviceName=${p_grpc}&mode=gun&security=tls&sni=${host}#${user}-Trojan-gRPC"
+            LINK_HU_TLS="trojan://${uid}@${host}:443?type=httpupgrade&path=%2F${proto}-hu&security=tls&sni=${host}#${user}-Trojan-HU-TLS"
+            LINK_HU_HTTP="trojan://${uid}@${host}:80?type=httpupgrade&path=%2F${proto}-hu&security=none#${user}-Trojan-HU-HTTP"
+            LINK_XHTTP_TLS="trojan://${uid}@${host}:443?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=tls&sni=${host}#${user}-Trojan-XHTTP-TLS"
+            LINK_XHTTP_HTTP="trojan://${uid}@${host}:80?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=none#${user}-Trojan-XHTTP-HTTP"
+            ;;
+        vmess)
+            LINK_WS_TLS=$(vmess_b64 "${user}-VMess-WS-TLS" "$host" "443" "$uid" "ws" "$p_ws" "tls")
+            LINK_WS_HTTP=$(vmess_b64 "${user}-VMess-WS-HTTP" "$host" "80" "$uid" "ws" "$p_ws" "")
+            LINK_GRPC=$(vmess_b64 "${user}-VMess-gRPC" "$host" "443" "$uid" "grpc" "$p_grpc" "tls")
+            LINK_HU_TLS=$(vmess_b64 "${user}-VMess-HU-TLS" "$host" "443" "$uid" "httpupgrade" "$p_hu" "tls")
+            LINK_HU_HTTP=$(vmess_b64 "${user}-VMess-HU-HTTP" "$host" "80" "$uid" "httpupgrade" "$p_hu" "")
+            LINK_XHTTP_TLS=$(vmess_b64 "${user}-VMess-XHTTP-TLS" "$host" "443" "$uid" "xhttp" "$p_xhttp" "tls")
+            LINK_XHTTP_HTTP=$(vmess_b64 "${user}-VMess-XHTTP-HTTP" "$host" "80" "$uid" "xhttp" "$p_xhttp" "")
+            ;;
+    esac
+}
+
+print_account_block() {
+    local proto="$1" user="$2" uid="$3" host="$4" lip_lbl="$5" q_lbl="$6" dur_label="$7" exp_str="$8" st="$9"
+    build_links "$proto" "$user" "$uid" "$host"
+    echo "=========================================================="
+    echo "  DETAIL AKUN XRAY (${proto^^})"
+    echo "=========================================================="
+    echo "  Username    : ${user}  [${st}]"
+    echo "  Host/Domain : ${host}"
+    echo "  UUID / Pass : ${uid}"
+    echo "  Path WS     : /${proto} (80/443)"
+    echo "  Service gRPC: ${proto}-grpc (443)"
+    echo "  Path HU     : /${proto}-hu (80/443)"
+    echo "  Path XHTTP  : /${proto}-xhttp (80/443)"
+    echo "  Limit IP    : ${lip_lbl} | Kuota: ${q_lbl}"
+    echo "  Durasi      : ${dur_label} | Exp: ${exp_str}"
+    echo "----------------------------------------------------------"
+    printf "  [WS TLS 443]\n  %s\n" "$LINK_WS_TLS"
+    printf "  [WS HTTP 80]\n  %s\n" "$LINK_WS_HTTP"
+    printf "  [gRPC TLS 443]\n  %s\n" "$LINK_GRPC"
+    printf "  [HTTPUpgrade TLS 443]\n  %s\n" "$LINK_HU_TLS"
+    printf "  [HTTPUpgrade HTTP 80]\n  %s\n" "$LINK_HU_HTTP"
+    printf "  [XHTTP TLS 443]\n  %s\n" "$LINK_XHTTP_TLS"
+    printf "  [XHTTP HTTP 80]\n  %s\n" "$LINK_XHTTP_HTTP"
+    echo "=========================================================="
+}
+
+cmd_add() {
+    local proto="$1" user="$2" val="$3" unit="$4" limit_ip="${5:-0}" quota_gb="${6:-0}"
+    get_tags "$proto" >/dev/null
+    [[ ! "$user" =~ ^[a-zA-Z0-9_-]+$ ]] && { echo "Username hanya boleh huruf, angka, _ dan -"; exit 1; }
+    [[ ! "$val" =~ ^[0-9]+$ || "$val" -le 0 ]] && { echo "Durasi harus angka positif"; exit 1; }
+    [[ ! "$limit_ip" =~ ^[0-9]+$ ]] && limit_ip=0
+    [[ ! "$quota_gb" =~ ^[0-9]+$ ]] && quota_gb=0
+
+    touch "$DB_PATH"
+    grep -q "^${proto}|${user}|" "$DB_PATH" 2>/dev/null && { echo "Akun ${proto} '${user}' sudah ada!"; exit 1; }
+
+    local now exp uid host exp_str dur_label lip_lbl q_lbl
+    now=$(date +%s)
+    [[ "$unit" == "m" ]] && exp=$((now + val * 60)) || exp=$((now + val * 86400))
+    uid=$(xray uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+
+    add_to_config "$proto" "$user" "$uid"
+    restart_xray
+
+    echo 0 > "${USAGE_DIR}/xray_${proto}_${user}.bytes"
+    echo "${proto}|${user}|${uid}|${exp}|${limit_ip}|${quota_gb}|ACTIVE" >> "$DB_PATH"
+
+    if [[ "$unit" == "m" ]]; then
+        systemd-run --on-active="${val}m" --unit="xray-trial-${proto}-${user}" \
+            /usr/local/bin/xray-mgr del "$proto" "$user" >/dev/null 2>&1 || true
+    fi
+
+    host=$(get_host)
+    exp_str=$(date -d "@${exp}" +"%Y-%m-%d %H:%M:%S")
+    dur_label=$([[ "$unit" == "m" ]] && echo "${val} Menit (TRIAL)" || echo "${val} Hari")
+    lip_lbl=$([[ "$limit_ip" -eq 0 ]] && echo "Unlimited" || echo "${limit_ip} IP")
+    q_lbl=$([[ "$quota_gb" -eq 0 ]] && echo "Unlimited" || echo "${quota_gb} GB")
+
+    print_account_block "$proto" "$user" "$uid" "$host" "$lip_lbl" "$q_lbl" "$dur_label" "$exp_str" "ACTIVE"
+}
+
+cmd_del() {
+    local proto="$1" user="$2"
+    get_tags "$proto" >/dev/null
+    local uid="" found=0 tmp_db
+    if [[ -f "$DB_PATH" ]]; then
+        uid=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print $3; exit}' "$DB_PATH")
+        [[ -n "$uid" ]] && found=1
+        tmp_db=$(mktemp)
+        awk -F'|' -v p="$proto" -v u="$user" '!($1==p && $2==u)' "$DB_PATH" > "$tmp_db"
+        mv "$tmp_db" "$DB_PATH"
+    fi
+    rm -f "${USAGE_DIR}/xray_${proto}_${user}.bytes"
+    local changed=0
+    if remove_from_config "$proto" "$uid" "$user"; then
+        restart_xray
+        changed=1
+    fi
+    [[ $found -eq 1 || $changed -eq 1 ]] && echo "[+] Akun ${proto} '${user}' berhasil dihapus." || echo "[-] Akun ${proto} '${user}' tidak ditemukan."
+}
+
+cmd_lock() {
+    local proto="$1" user="$2" new_status="${3:-LOCKED}"
+    get_tags "$proto" >/dev/null
+    [[ ! -f "$DB_PATH" ]] && { echo "[-] Database kosong."; exit 1; }
+    local row uid
+    row=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print; exit}' "$DB_PATH")
+    [[ -z "$row" ]] && { echo "[-] Akun ${proto} '${user}' tidak ditemukan."; exit 1; }
+    IFS='|' read -r _ _ uid _ _ _ _ <<< "$row"
+
+    local tmp_db
+    tmp_db=$(mktemp)
+    awk -F'|' -v OFS='|' -v p="$proto" -v u="$user" -v st="$new_status" \
+        '{if($1==p && $2==u) print $1,$2,$3,$4,($5==""?0:$5),($6==""?0:$6),st; else print $0}' "$DB_PATH" > "$tmp_db"
+    mv "$tmp_db" "$DB_PATH"
+    if remove_from_config "$proto" "$uid" "$user"; then
+        restart_xray
+    fi
+    echo "[+] Akun ${proto} '${user}' dikunci (${new_status})."
+}
+
+cmd_unlock() {
+    local proto="$1" user="$2"
+    get_tags "$proto" >/dev/null
+    [[ ! -f "$DB_PATH" ]] && { echo "[-] Database kosong."; exit 1; }
+    local row uid st
+    row=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print; exit}' "$DB_PATH")
+    [[ -z "$row" ]] && { echo "[-] Akun ${proto} '${user}' tidak ditemukan."; exit 1; }
+    IFS='|' read -r _ _ uid _ _ _ st <<< "$row"
+    [[ "$st" == "LOCKED_QUOTA" ]] && echo 0 > "${USAGE_DIR}/xray_${proto}_${user}.bytes"
+    local tmp_db
+    tmp_db=$(mktemp)
+    awk -F'|' -v OFS='|' -v p="$proto" -v u="$user" \
+        '{if($1==p && $2==u) print $1,$2,$3,$4,($5==""?0:$5),($6==""?0:$6),"ACTIVE"; else print $0}' "$DB_PATH" > "$tmp_db"
+    mv "$tmp_db" "$DB_PATH"
+    add_to_config "$proto" "$user" "$uid"
+    restart_xray
+    echo "[+] Akun ${proto} '${user}' diaktifkan kembali (ACTIVE)."
+}
+
+cmd_renew() {
+    local proto="$1" user="$2" days="$3"
+    get_tags "$proto" >/dev/null
+    [[ ! "$days" =~ ^[0-9]+$ || "$days" -le 0 ]] && { echo "Jumlah hari harus angka positif."; exit 1; }
+    local row uid exp st now new_exp
+    row=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print; exit}' "$DB_PATH")
+    [[ -z "$row" ]] && { echo "[-] Akun ${proto} '${user}' tidak ditemukan."; exit 1; }
+    IFS='|' read -r _ _ uid exp _ _ st <<< "$row"
+    now=$(date +%s)
+    [[ "$exp" -gt "$now" ]] && new_exp=$((exp + days * 86400)) || new_exp=$((now + days * 86400))
+    [[ "$st" == "LOCKED_QUOTA" ]] && echo 0 > "${USAGE_DIR}/xray_${proto}_${user}.bytes"
+    local tmp_db
+    tmp_db=$(mktemp)
+    awk -F'|' -v OFS='|' -v p="$proto" -v u="$user" -v ne="$new_exp" \
+        '{if($1==p && $2==u) print $1,$2,$3,ne,($5==""?0:$5),($6==""?0:$6),"ACTIVE"; else print $0}' "$DB_PATH" > "$tmp_db"
+    mv "$tmp_db" "$DB_PATH"
+    add_to_config "$proto" "$user" "$uid"
+    restart_xray
+    echo "[+] Akun ${proto} '${user}' diperpanjang sampai $(date -d "@${new_exp}" +"%Y-%m-%d %H:%M")."
+}
+
+cmd_edit_limit() {
+    local proto="$1" user="$2" new_ip="$3" new_q="$4"
+    get_tags "$proto" >/dev/null
+    [[ ! "$new_ip" =~ ^[0-9]+$ || ! "$new_q" =~ ^[0-9]+$ ]] && { echo "Limit harus angka (0 = unlimited)."; exit 1; }
+    local row uid st used_b target_st
+    row=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print; exit}' "$DB_PATH")
+    [[ -z "$row" ]] && { echo "[-] Akun ${proto} '${user}' tidak ditemukan."; exit 1; }
+    IFS='|' read -r _ _ uid _ _ _ st <<< "$row"
+    used_b=$(get_usage_bytes "$proto" "$user")
+    target_st="$st"
+    if [[ "$st" == "LOCKED_QUOTA" ]]; then
+        if [[ "$new_q" -eq 0 || "$used_b" -lt $((new_q * 1073741824)) ]]; then
+            target_st="ACTIVE"
+            add_to_config "$proto" "$user" "$uid"
+            restart_xray
+        fi
+    fi
+    local tmp_db
+    tmp_db=$(mktemp)
+    awk -F'|' -v OFS='|' -v p="$proto" -v u="$user" -v ip="$new_ip" -v q="$new_q" -v st="$target_st" \
+        '{if($1==p && $2==u) print $1,$2,$3,$4,ip,q,st; else print $0}' "$DB_PATH" > "$tmp_db"
+    mv "$tmp_db" "$DB_PATH"
+    echo "[+] Limit ${proto} '${user}' diupdate: IP=${new_ip} (0=Unl), Kuota=${new_q} GB (0=Unl) [${target_st}]."
+}
+
+cmd_list() {
+    local filter_proto="${1:-}"
+    [[ ! -s "$DB_PATH" ]] && { echo "Belum ada akun Xray terdaftar."; return; }
+    local now printed=0
+    now=$(date +%s)
+    printf "%-7s %-14s %-8s %-15s %-13s %s\n" "PROTO" "USER" "IP_LIM" "QUOTA(USED/MAX)" "STATUS" "EXPIRED"
+    printf -- "-------------------------------------------------------------------------------\n"
+    while IFS='|' read -r proto user uid exp lip qgb st; do
+        [[ -z "$proto" ]] && continue
+        [[ -n "$filter_proto" && "$proto" != "$filter_proto" ]] && continue
+        lip=${lip:-0}; qgb=${qgb:-0}; st=${st:-ACTIVE}
+        local used_b used_gb ip_str q_str exp_str
+        used_b=$(get_usage_bytes "$proto" "$user")
+        used_gb=$(fmt_bytes_gb "$used_b")
+        ip_str=$([[ "$lip" -eq 0 ]] && echo "Unl" || echo "${lip} IP")
+        q_str=$([[ "$qgb" -eq 0 ]] && echo "${used_gb}G/Unl" || echo "${used_gb}/${qgb}G")
+        exp_str=$(date -d "@${exp}" +"%Y-%m-%d %H:%M")
+        [[ "$exp" -le "$now" ]] && st="EXPIRED"
+        printf "%-7s %-14s %-8s %-15s %-13s %s\n" "$proto" "$user" "$ip_str" "$q_str" "$st" "$exp_str"
+        printed=1
+    done < "$DB_PATH"
+    [[ $printed -eq 0 ]] && echo "Belum ada akun Xray terdaftar."
+}
+
+cmd_details() {
+    local proto="$1" user="$2"
+    get_tags "$proto" >/dev/null
+    local row
+    row=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print; exit}' "$DB_PATH")
+    [[ -z "$row" ]] && { echo "[-] Akun ${proto} '${user}' tidak ditemukan."; exit 1; }
+    IFS='|' read -r _ _ uid exp lip qgb st <<< "$row"
+    lip=${lip:-0}; qgb=${qgb:-0}; st=${st:-ACTIVE}
+    local host used_b used_gb ip_str q_str exp_str
+    host=$(get_host)
+    used_b=$(get_usage_bytes "$proto" "$user")
+    used_gb=$(fmt_bytes_gb "$used_b")
+    ip_str=$([[ "$lip" -eq 0 ]] && echo "Unlimited" || echo "${lip} IP")
+    q_str=$([[ "$qgb" -eq 0 ]] && echo "${used_gb} GB / Unl" || echo "${used_gb} GB / ${qgb} GB")
+    exp_str=$(date -d "@${exp}" +"%Y-%m-%d %H:%M:%S")
+    print_account_block "$proto" "$user" "$uid" "$host" "$ip_str" "$q_str" "-" "$exp_str" "$st"
+}
+
+cmd_cleanup() {
+    [[ ! -s "$DB_PATH" ]] && return 0
+    local now tmp_db changed=0
+    now=$(date +%s)
+    tmp_db=$(mktemp)
+    while IFS='|' read -r proto user uid exp lip qgb st; do
+        [[ -z "$proto" ]] && continue
+        if [[ "$exp" -le "$now" ]]; then
+            remove_from_config "$proto" "$uid" "$user" && changed=1 || true
+            rm -f "${USAGE_DIR}/xray_${proto}_${user}.bytes"
+            echo "[*] Expired removed: ${proto} ${user}"
+        else
+            echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|${st:-ACTIVE}" >> "$tmp_db"
+        fi
+    done < "$DB_PATH"
+    mv "$tmp_db" "$DB_PATH"
+    [[ $changed -eq 1 ]] && restart_xray || true
+}
+
+case "${1:-}" in
+    add) [[ $# -lt 5 || $# -gt 7 ]] && { echo "Usage: xray-mgr add <proto> <user> <val> <d|m> [limit_ip] [quota_gb]"; exit 1; }; cmd_add "$2" "$3" "$4" "$5" "${6:-0}" "${7:-0}" ;;
+    del) [[ $# -ne 3 ]] && { echo "Usage: xray-mgr del <proto> <user>"; exit 1; }; cmd_del "$2" "$3" ;;
+    lock) [[ $# -lt 3 || $# -gt 4 ]] && { echo "Usage: xray-mgr lock <proto> <user> [status]"; exit 1; }; cmd_lock "$2" "$3" "${4:-LOCKED}" ;;
+    unlock) [[ $# -ne 3 ]] && { echo "Usage: xray-mgr unlock <proto> <user>"; exit 1; }; cmd_unlock "$2" "$3" ;;
+    renew) [[ $# -ne 4 ]] && { echo "Usage: xray-mgr renew <proto> <user> <days>"; exit 1; }; cmd_renew "$2" "$3" "$4" ;;
+    edit-limit) [[ $# -ne 5 ]] && { echo "Usage: xray-mgr edit-limit <proto> <user> <limit_ip> <quota_gb>"; exit 1; }; cmd_edit_limit "$2" "$3" "$4" "$5" ;;
+    list) cmd_list "${2:-}" ;;
+    details) [[ $# -ne 3 ]] && { echo "Usage: xray-mgr details <proto> <user>"; exit 1; }; cmd_details "$2" "$3" ;;
+    cleanup) cmd_cleanup ;;
+    *) echo "Usage: xray-mgr <add|del|lock|unlock|renew|edit-limit|list|details|cleanup> ..."; exit 1 ;;
+esac

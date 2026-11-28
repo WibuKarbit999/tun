@@ -1,0 +1,767 @@
+#!/usr/bin/env bash
+# =====================================================================
+# VIP TUNNELING MANAGER — FULL BASH EDITION (NO PYTHON)
+# =====================================================================
+
+CONF_FILE="/etc/tunnel/config.conf"
+SSH_DB="/etc/tunnel/ssh-accounts.db"
+XRAY_DB="/usr/local/etc/xray/accounts.db"
+NGINX_CONF="/etc/nginx/sites-available/tunneling"
+USAGE_DIR="/etc/tunnel/usage"
+
+mkdir -p /etc/tunnel "$USAGE_DIR"
+touch "$SSH_DB" "$XRAY_DB"
+if [[ ! -f "$CONF_FILE" ]]; then
+    cat > "$CONF_FILE" << 'EOF'
+CLIENT_NAME="wibukarbit"
+THEME="blue"
+LIMIT_IP_ENABLED=1
+LIMIT_QUOTA_ENABLED=1
+AUTO_KILL_LOCK=0
+ISP_CACHE=""
+EOF
+fi
+source "$CONF_FILE"
+
+MY_IP=$(curl -s4 --max-time 3 icanhazip.com 2>/dev/null || ip -4 addr show scope global | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
+DEF_IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1)
+[[ -z "$DEF_IFACE" ]] && DEF_IFACE="eth0"
+
+if [[ -z "${ISP_CACHE:-}" ]]; then
+    ISP_CACHE=$(curl -s4 --max-time 3 https://ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //' || true)
+    [[ -n "$ISP_CACHE" ]] && sed -i "s|^ISP_CACHE=.*|ISP_CACHE=\"${ISP_CACHE}\"|" "$CONF_FILE" 2>/dev/null || true
+fi
+
+# Colors
+WH='\033[1;37m'
+GR='\033[0;32m'
+RD='\033[0;31m'
+YL='\033[0;33m'
+BG_RD='\033[41;1;37m'
+NC='\033[0m'
+
+set_theme_colors() {
+    case "${THEME:-blue}" in
+        blue)   TH='\033[1;34m'; TH2='\033[0;34m' ;;
+        cyan)   TH='\033[1;36m'; TH2='\033[0;36m' ;;
+        purple) TH='\033[1;35m'; TH2='\033[0;35m' ;;
+        green)  TH='\033[1;32m'; TH2='\033[0;32m' ;;
+        red)    TH='\033[1;31m'; TH2='\033[0;31m' ;;
+        yellow) TH='\033[1;33m'; TH2='\033[0;33m' ;;
+        *)      TH='\033[1;34m'; TH2='\033[0;34m' ;;
+    esac
+}
+set_theme_colors
+
+save_conf() {
+    cat > "$CONF_FILE" << EOF
+CLIENT_NAME="${CLIENT_NAME}"
+THEME="${THEME}"
+LIMIT_IP_ENABLED=${LIMIT_IP_ENABLED}
+LIMIT_QUOTA_ENABLED=${LIMIT_QUOTA_ENABLED}
+AUTO_KILL_LOCK=${AUTO_KILL_LOCK}
+ISP_CACHE="${ISP_CACHE}"
+EOF
+}
+
+DBL="════════════════════════════════════════════════════════════"
+SGL="────────────────────────────────────────────────────────────"
+
+print_dbl() { echo -e "${TH}${DBL}${NC}"; }
+print_sgl() { echo -e "${TH2}${SGL}${NC}"; }
+
+print_center() {
+    local txt="$1" col="${2:-$TH}"
+    local len=${#txt}
+    local pad=$(( (60 - len) / 2 ))
+    [[ $pad -lt 0 ]] && pad=0
+    printf "%b%*s%s%b\n" "$col" "$pad" "" "$txt" "$NC"
+}
+
+fmt_bytes_human() {
+    local b="${1:-0}"
+    awk -v bytes="$b" 'BEGIN {
+        if (bytes >= 1099511627776) printf "%.2f TB", bytes/1099511627776;
+        else if (bytes >= 1073741824) printf "%.2f GB", bytes/1073741824;
+        else if (bytes >= 1048576) printf "%.2f MB", bytes/1048576;
+        else if (bytes >= 1024) printf "%.2f KB", bytes/1024;
+        else printf "%d B", bytes;
+    }'
+}
+
+get_domain() {
+    local d=""
+    if [[ -f "$NGINX_CONF" ]]; then
+        d=$(grep -oP 'server_name\s+\K[^;\s_]+' "$NGINX_CONF" 2>/dev/null | head -n1 || true)
+    fi
+    [[ -z "$d" || "$d" == "yourdomain.com" ]] && echo "$MY_IP" || echo "$d"
+}
+
+svc_on_off() {
+    if systemctl is-active "$1" >/dev/null 2>&1; then
+        echo -e "${GR}ON ${NC}"
+    else
+        echo -e "${RD}OFF${NC}"
+    fi
+}
+
+pause_enter() {
+    echo ""
+    read -rp "Tekan Enter untuk kembali..." _
+}
+
+# =====================================================================
+# MAIN MENU
+# =====================================================================
+show_main_menu() {
+    clear
+    local domain os_name ram_total uptime_str isp_str rx_b tx_b rx_h tx_h speed_str
+    local today_b last_b month_b today_h last_h month_h
+    local ssh_cnt xray_cnt st_overall
+
+    domain=$(get_domain)
+    os_name=$(awk -F= '/^PRETTY_NAME/{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null | cut -c1-21)
+    ram_total=$(free -m | awk '/Mem:/{print $2 " MB"}')
+    uptime_str=$(uptime -p 2>/dev/null | sed 's/^up //' | cut -c1-21)
+    isp_str="${ISP_CACHE:-Unknown}"
+    isp_str="${isp_str:0:21}"
+
+    rx_b=$(cat "/sys/class/net/${DEF_IFACE}/statistics/rx_bytes" 2>/dev/null || echo 0)
+    tx_b=$(cat "/sys/class/net/${DEF_IFACE}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    rx_h=$(fmt_bytes_human "$rx_b")
+    tx_h=$(fmt_bytes_human "$tx_b")
+    speed_str=$(ethtool "$DEF_IFACE" 2>/dev/null | awk '/Speed:/{print $2}')
+    [[ -z "$speed_str" || "$speed_str" == "Unknown!" ]] && speed_str="1000 Mbps"
+
+    if command -v vnstat >/dev/null 2>&1; then
+        local vj
+        vj=$(vnstat -i "$DEF_IFACE" --json 2>/dev/null || true)
+        today_b=$(printf '%s' "$vj" | jq -r '.interfaces[0].traffic.day[-1] | (.rx + .tx) // 0' 2>/dev/null || echo 0)
+        last_b=$(printf '%s' "$vj" | jq -r '(.interfaces[0].traffic.day[-2] // empty) | (.rx + .tx) // 0' 2>/dev/null || echo 0)
+        month_b=$(printf '%s' "$vj" | jq -r '.interfaces[0].traffic.month[-1] | (.rx + .tx) // 0' 2>/dev/null || echo 0)
+    else
+        today_b=0; last_b=0; month_b=0
+    fi
+    [[ -z "$today_b" || "$today_b" == "null" ]] && today_b=0
+    [[ -z "$last_b" || "$last_b" == "null" ]] && last_b=0
+    [[ -z "$month_b" || "$month_b" == "null" ]] && month_b=0
+    today_h=$(fmt_bytes_human "$today_b")
+    last_h=$(fmt_bytes_human "$last_b")
+    month_h=$(fmt_bytes_human "$month_b")
+
+    ssh_cnt=$(grep -c '[^[:space:]]' "$SSH_DB" 2>/dev/null || echo 0)
+    xray_cnt=$(grep -c '[^[:space:]]' "$XRAY_DB" 2>/dev/null || echo 0)
+
+    if systemctl is-active haproxy >/dev/null 2>&1 && systemctl is-active nginx >/dev/null 2>&1 && \
+       systemctl is-active ssh >/dev/null 2>&1 && systemctl is-active xray >/dev/null 2>&1; then
+        st_overall="${GR}GOOD${NC}"
+    else
+        st_overall="${RD}WARNING${NC}"
+    fi
+
+    print_dbl
+    print_center ".::. ${CLIENT_NAME} .::." "$TH"
+    print_dbl
+    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "CLIENTS" "${CLIENT_NAME:0:18}" "OS" "$os_name"
+    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "RAM" "$ram_total" "UPTIME" "$uptime_str"
+    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "IP" "$MY_IP" "ISP" "$isp_str"
+    printf "${WH}%-8s${NC} : ${RD}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "EXPIRED" "Unlimited" "DOMAIN" "${domain:0:21}"
+    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "RX" "$rx_h" "LAST" "$last_h"
+    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "TX" "$tx_h" "TODAY" "$today_h"
+    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${BG_RD} %s ${NC}\n" "SPEED" "$speed_str" "MONTH" "$month_h"
+    print_sgl
+    echo -e "                 ${TH}[ SERVICE STATUS - ${st_overall} ${TH}]${NC}"
+    print_sgl
+    printf "${WH}%-6s${NC} : %b   ${WH}%-5s${NC} : %b   ${WH}%-8s${NC} : ${TH}%-5s${NC}\n" \
+        "PROXY" "$(svc_on_off ssh-ws)" "SSH" "$(svc_on_off ssh)" "ACCOUNT" "$ssh_cnt"
+    printf "${WH}%-6s${NC} : %b   ${WH}%-5s${NC} : %b   ${WH}%-8s${NC} : ${TH}%-5s${NC}\n" \
+        "NGINX" "$(svc_on_off nginx)" "XRAY" "$(svc_on_off xray)" "ACCOUNT" "$xray_cnt"
+    print_dbl
+    printf "${TH}(1)${NC}  ${WH}%-24s${NC} ${TH}(6)${NC}  ${WH}%-24s${NC}\n" "SSH/OPENVPN" "SERVICE STATUS"
+    printf "${TH}(2)${NC}  ${WH}%-24s${NC} ${TH}(7)${NC}  ${WH}%-24s${NC}\n" "XRAY MANAGER" "LIMIT MONITOR"
+    printf "${TH}(3)${NC}  ${WH}%-24s${NC} ${TH}(8)${NC}  ${WH}%-24s${NC}\n" "CHANGE DOMAIN" "RESTART SERVICE"
+    printf "${TH}(4)${NC}  ${WH}%-24s${NC} ${TH}(9)${NC}  ${WH}%-24s${NC}\n" "CHANGE WARNA" "BACKUP & RESTORE"
+    printf "${TH}(5)${NC}  ${WH}%-24s${NC} ${TH}(10)${NC} ${WH}%-24s${NC}\n" "WIREGUARD" "BANNER & CLIENT"
+    print_sgl
+    printf "     ${RD}[ REBOOT SYSTEM (r) ]${NC}              ${WH}[ EXIT (x) ]${NC}\n"
+    print_dbl
+    echo -e "${TH2}╭──────────────────────────────────────────────────────────╮${NC}"
+    echo -e "${TH2}│${NC}   ${TH}Kesuksesan datang bagi mereka yang bersabar.${NC}           ${TH2}│${NC}"
+    echo -e "${TH2}╰──────────────────────────────────────────────────────────╯${NC}"
+    echo ""
+}
+
+# =====================================================================
+# SUBMENU 1: SSH - OPENSSH - OPENVPN
+# =====================================================================
+menu_ssh() {
+    while true; do
+        clear
+        local ip_badge kill_badge
+        [[ "$LIMIT_IP_ENABLED" -eq 1 ]] && ip_badge="${GR}ON ${NC}" || ip_badge="${RD}OFF${NC}"
+        [[ "$AUTO_KILL_LOCK" -eq 1 ]] && kill_badge="${GR}ON ${NC}" || kill_badge="${RD}OFF${NC}"
+
+        print_dbl
+        print_center "[ SSH - OPENSSH - OPENVPN ]" "$TH"
+        print_dbl
+        print_sgl
+        print_center "[ ACCOUNT MANAGEMENT ]" "$WH"
+        print_sgl
+        echo ""
+        printf "${TH}(1)${NC}  ${WH}%-23s${NC} ${TH}(5)${NC}  ${WH}%-23s${NC}\n" "Check Users" "Trial Account"
+        printf "${TH}(2)${NC}  ${WH}%-23s${NC} ${TH}(6)${NC}  ${WH}%-23s${NC}\n" "Create Account" "List Accounts"
+        printf "${TH}(3)${NC}  ${WH}%-23s${NC} ${TH}(7)${NC}  ${WH}%-23s${NC}\n" "Delete Account" "Expired Accounts"
+        printf "${TH}(4)${NC}  ${WH}%-23s${NC}\n" "Renew Account"
+        echo ""
+        print_sgl
+        print_center "[ SECURITY & SETTINGS ]" "$WH"
+        print_sgl
+        echo ""
+        printf "${TH}(8)${NC}  ${WH}%-23s${NC} ${TH}(11)${NC} ${WH}Toggle Limit IP  [%b]${NC}\n" "Lock Account" "$ip_badge"
+        printf "${TH}(9)${NC}  ${WH}%-23s${NC} ${TH}(12)${NC} ${WH}Auto Kill Lock   [%b]${NC}\n" "Unlock Account" "$kill_badge"
+        printf "${TH}(10)${NC} ${WH}%-23s${NC}\n" "Edit Limit IP & Quota"
+        echo ""
+        print_sgl
+        print_center "[ OTHER OPTIONS ]" "$WH"
+        print_sgl
+        echo ""
+        printf "${TH}(13)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}%-23s${NC}\n" "Account Details" "Check Login / Active"
+        echo ""
+        printf "   ${TH}(15)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
+        print_dbl
+        echo ""
+        read -rp "Select From Options [1-15 or x] : " SOPT
+        case "$SOPT" in
+            1|14)
+                clear
+                /usr/local/bin/ssh-mgr check-login
+                pause_enter
+                ;;
+            2)
+                clear
+                print_center "[ CREATE SSH / WS / SSL / OPENVPN ]" "$TH"
+                print_sgl
+                read -rp "Username               : " U
+                read -rp "Password               : " P
+                read -rp "Masa Aktif (hari)      : " D
+                read -rp "Limit IP (0=unlimited) : " LIP
+                read -rp "Limit Kuota GB (0=unl) : " QGB
+                clear
+                /usr/local/bin/ssh-mgr add "$U" "$P" "${D:-30}" d "${LIP:-0}" "${QGB:-0}"
+                pause_enter
+                ;;
+            3)
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                read -rp "Username yang dihapus  : " U
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr del "$U"
+                pause_enter
+                ;;
+            4)
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                read -rp "Username               : " U
+                read -rp "Tambah Hari            : " D
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr renew "$U" "${D:-30}"
+                pause_enter
+                ;;
+            5)
+                clear
+                print_center "[ TRIAL SSH / WS / SSL / OPENVPN ]" "$TH"
+                print_sgl
+                read -rp "Durasi Trial (menit, default 60) : " M
+                read -rp "Limit IP (0=unlimited)           : " LIP
+                read -rp "Limit Kuota GB (0=unlimited)     : " QGB
+                local RAND U
+                RAND=$(tr -dc 'a-z0-9' </dev/urandom | head -c 4)
+                U="trial-${RAND}"
+                clear
+                /usr/local/bin/ssh-mgr add "$U" "1234" "${M:-60}" m "${LIP:-1}" "${QGB:-0}"
+                pause_enter
+                ;;
+            6)
+                clear
+                /usr/local/bin/ssh-mgr list
+                pause_enter
+                ;;
+            7)
+                clear
+                /usr/local/bin/ssh-mgr expired
+                echo ""
+                read -rp "Hapus semua akun expired? [y/N]: " PRG
+                [[ "$PRG" =~ ^[Yy]$ ]] && /usr/local/bin/ssh-mgr expired purge
+                pause_enter
+                ;;
+            8)
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                read -rp "Username yang di-lock  : " U
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr lock "$U"
+                pause_enter
+                ;;
+            9)
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                read -rp "Username yang di-unlock: " U
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr unlock "$U"
+                pause_enter
+                ;;
+            10)
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                read -rp "Username               : " U
+                read -rp "Limit IP (0=unlimited) : " LIP
+                read -rp "Limit Kuota GB (0=unl) : " QGB
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr edit-limit "$U" "${LIP:-0}" "${QGB:-0}"
+                pause_enter
+                ;;
+            11)
+                LIMIT_IP_ENABLED=$(( 1 - LIMIT_IP_ENABLED ))
+                save_conf
+                ;;
+            12)
+                AUTO_KILL_LOCK=$(( 1 - AUTO_KILL_LOCK ))
+                save_conf
+                ;;
+            13)
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                read -rp "Username               : " U
+                clear
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr details "$U"
+                pause_enter
+                ;;
+            15) return ;;
+            x|X|0) exit 0 ;;
+            *) echo "Pilihan tidak valid."; sleep 1 ;;
+        esac
+    done
+}
+
+# =====================================================================
+# SUBMENU 2: XRAY MANAGER (VMESS / VLESS / TROJAN)
+# =====================================================================
+menu_xray() {
+    while true; do
+        clear
+        local q_badge
+        [[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && q_badge="${GR}ON ${NC}" || q_badge="${RD}OFF${NC}"
+
+        print_dbl
+        print_center "[ XRAY - VMESS - VLESS - TROJAN ]" "$TH"
+        print_dbl
+        print_sgl
+        print_center "[ ACCOUNT MANAGEMENT ]" "$WH"
+        print_sgl
+        echo ""
+        printf "${TH}(1)${NC}  ${WH}%-23s${NC} ${TH}(6)${NC}  ${WH}%-23s${NC}\n" "Create VMess" "Trial Trojan (Menit)"
+        printf "${TH}(2)${NC}  ${WH}%-23s${NC} ${TH}(7)${NC}  ${WH}%-23s${NC}\n" "Trial VMess (Menit)" "List Accounts"
+        printf "${TH}(3)${NC}  ${WH}%-23s${NC} ${TH}(8)${NC}  ${WH}%-23s${NC}\n" "Create VLESS" "Delete Account"
+        printf "${TH}(4)${NC}  ${WH}%-23s${NC} ${TH}(9)${NC}  ${WH}%-23s${NC}\n" "Trial VLESS (Menit)" "Renew Account"
+        printf "${TH}(5)${NC}  ${WH}%-23s${NC}\n" "Create Trojan"
+        echo ""
+        print_sgl
+        print_center "[ SECURITY & SETTINGS ]" "$WH"
+        print_sgl
+        echo ""
+        printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(13)${NC} ${WH}%-23s${NC}\n" "Lock Account" "Account Details"
+        printf "${TH}(11)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Limit Quota      [%b]${NC}\n" "Unlock Account" "$q_badge"
+        printf "${TH}(12)${NC} ${WH}%-23s${NC}\n" "Edit Limit IP & Quota"
+        echo ""
+        printf "   ${TH}(15)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
+        print_dbl
+        echo ""
+        read -rp "Select From Options [1-15 or x] : " XOPT
+        case "$XOPT" in
+            1|3|5)
+                local P="vmess"
+                [[ "$XOPT" == "3" ]] && P="vless"
+                [[ "$XOPT" == "5" ]] && P="trojan"
+                clear
+                print_center "[ CREATE ${P^^} (PER UUID) ]" "$TH"
+                print_sgl
+                read -rp "Username               : " XUSER
+                read -rp "Masa Aktif (hari)      : " XDAYS
+                read -rp "Limit IP (0=unlimited) : " LIP
+                read -rp "Limit Kuota GB (0=unl) : " QGB
+                clear
+                /usr/local/bin/xray-mgr add "$P" "$XUSER" "${XDAYS:-30}" d "${LIP:-0}" "${QGB:-0}"
+                pause_enter
+                ;;
+            2|4|6)
+                local P="vmess"
+                [[ "$XOPT" == "4" ]] && P="vless"
+                [[ "$XOPT" == "6" ]] && P="trojan"
+                clear
+                print_center "[ TRIAL ${P^^} (MENIT) ]" "$TH"
+                print_sgl
+                read -rp "Durasi Trial (menit, default 60) : " XMINS
+                read -rp "Limit IP (0=unlimited)           : " LIP
+                read -rp "Limit Kuota GB (0=unlimited)     : " QGB
+                local XUSER="trial-$(tr -dc 'a-z0-9' </dev/urandom | head -c 4)"
+                clear
+                /usr/local/bin/xray-mgr add "$P" "$XUSER" "${XMINS:-60}" m "${LIP:-1}" "${QGB:-0}"
+                pause_enter
+                ;;
+            7)
+                clear
+                /usr/local/bin/xray-mgr list
+                pause_enter
+                ;;
+            8)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                read -rp "Protokol (vmess/vless/trojan): " P
+                read -rp "Username                     : " XUSER
+                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr del "$P" "$XUSER"
+                pause_enter
+                ;;
+            9)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                read -rp "Protokol (vmess/vless/trojan): " P
+                read -rp "Username                     : " XUSER
+                read -rp "Tambah Hari                  : " XDAYS
+                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr renew "$P" "$XUSER" "${XDAYS:-30}"
+                pause_enter
+                ;;
+            10)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                read -rp "Protokol (vmess/vless/trojan): " P
+                read -rp "Username                     : " XUSER
+                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr lock "$P" "$XUSER"
+                pause_enter
+                ;;
+            11)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                read -rp "Protokol (vmess/vless/trojan): " P
+                read -rp "Username                     : " XUSER
+                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr unlock "$P" "$XUSER"
+                pause_enter
+                ;;
+            12)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                read -rp "Protokol (vmess/vless/trojan): " P
+                read -rp "Username                     : " XUSER
+                read -rp "Limit IP (0=unlimited)       : " LIP
+                read -rp "Limit Kuota GB (0=unlimited) : " QGB
+                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr edit-limit "$P" "$XUSER" "${LIP:-0}" "${QGB:-0}"
+                pause_enter
+                ;;
+            13)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                read -rp "Protokol (vmess/vless/trojan): " P
+                read -rp "Username                     : " XUSER
+                clear
+                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr details "$P" "$XUSER"
+                pause_enter
+                ;;
+            14)
+                LIMIT_QUOTA_ENABLED=$(( 1 - LIMIT_QUOTA_ENABLED ))
+                save_conf
+                ;;
+            15) return ;;
+            x|X|0) exit 0 ;;
+            *) echo "Pilihan tidak valid."; sleep 1 ;;
+        esac
+    done
+}
+
+# =====================================================================
+# OTHER MENUS (DOMAIN, WARNA, WIREGUARD, STATUS, LIMIT, BACKUP, BANNER)
+# =====================================================================
+menu_domain() {
+    clear
+    print_dbl
+    print_center "[ CHANGE DOMAIN & SSL (ACME.SH) ]" "$TH"
+    print_dbl
+    read -rp "Masukkan domain baru: " NEWDOMAIN
+    [[ -z "$NEWDOMAIN" ]] && echo "Domain kosong, dibatalkan." && sleep 1 && return
+
+    echo "[*] Mengecek DNS pointing domain $NEWDOMAIN -> $MY_IP (maks 30 percobaan)..."
+    local RESOLVED=0
+    for i in $(seq 1 30); do
+        local DNS_IP
+        DNS_IP=$(getent ahostsv4 "$NEWDOMAIN" 2>/dev/null | awk '{print $1}' | head -n1)
+        if [[ "$DNS_IP" == "$MY_IP" ]]; then
+            echo -e "${GR}[+] Verifikasi DNS berhasil ($NEWDOMAIN -> $DNS_IP) pada percobaan ke-$i!${NC}"
+            RESOLVED=1
+            break
+        fi
+        echo "  [Percobaan $i/30] DNS terbaca: ${DNS_IP:-kosong} (target: $MY_IP), menunggu 2 detik..."
+        sleep 2
+    done
+
+    if [[ $RESOLVED -eq 0 ]]; then
+        echo -e "${YL}[!] DNS belum mengarah langsung ke $MY_IP (atau pakai Cloudflare proxy).${NC}"
+        read -rp "Tetap lanjut update domain? [y/N]: " CONT
+        [[ ! "$CONT" =~ ^[Yy]$ ]] && return
+    fi
+
+    sed -i "s/server_name [^;]*/server_name $NEWDOMAIN _/g" "$NGINX_CONF"
+    if nginx -t && systemctl reload nginx; then
+        echo -e "${GR}[+] Domain nginx diubah ke: $NEWDOMAIN${NC}"
+    else
+        echo -e "${RD}[-] Config nginx error!${NC}"
+        pause_enter
+        return
+    fi
+
+    if [[ -x /root/.acme.sh/acme.sh ]]; then
+        echo "[*] Menerbitkan sertifikat SSL Let's Encrypt via acme.sh untuk $NEWDOMAIN..."
+        mkdir -p /var/www/html /etc/haproxy
+        if /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$NEWDOMAIN" -w /var/www/html --force; then
+            /root/.acme.sh/acme.sh --install-cert -d "$NEWDOMAIN" \
+                --fullchain-file /etc/haproxy/fullchain.pem \
+                --key-file /etc/haproxy/privkey.pem \
+                --reloadcmd "cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem && chmod 600 /etc/haproxy/hap.pem && (systemctl reload haproxy 2>/dev/null || systemctl restart haproxy)"
+            systemctl reload nginx
+            echo -e "${GR}[+] Sertifikat SSL berhasil diterbitkan dan dipasang ke HAProxy via acme.sh!${NC}"
+        else
+            echo -e "${YL}[!] acme.sh gagal (pastikan port 80 terbuka & DNS tidak diproxy Cloudflare saat issue).${NC}"
+        fi
+    else
+        echo -e "${YL}[!] acme.sh belum terinstall.${NC}"
+    fi
+    pause_enter
+}
+
+menu_warna() {
+    clear
+    print_dbl
+    print_center "[ CHANGE TEMA WARNA ]" "$TH"
+    print_dbl
+    echo "  (1) Blue   (Default)"
+    echo "  (2) Cyan"
+    echo "  (3) Purple"
+    echo "  (4) Green"
+    echo "  (5) Red"
+    echo "  (6) Yellow"
+    echo ""
+    read -rp "Pilih warna [1-6]: " WOPT
+    case "$WOPT" in
+        1) THEME="blue" ;;
+        2) THEME="cyan" ;;
+        3) THEME="purple" ;;
+        4) THEME="green" ;;
+        5) THEME="red" ;;
+        6) THEME="yellow" ;;
+        *) return ;;
+    esac
+    save_conf
+    set_theme_colors
+}
+
+menu_wireguard() {
+    clear
+    print_dbl
+    print_center "[ WIREGUARD CONFIG GENERATOR ]" "$TH"
+    print_dbl
+    read -rp "Nama Client WireGuard: " CNAME
+    [[ -z "$CNAME" ]] && return
+    mkdir -p /root/wg-clients
+    local CPREV CPUB SPUB LAST CIP CFG
+    CPREV=$(wg genkey)
+    CPUB=$(echo "$CPREV" | wg pubkey)
+    SPUB=$(cat /etc/wireguard/server_public.key)
+    LAST=$(grep -oP '10\.8\.0\.\K[0-9]+' /etc/wireguard/wg0.conf | sort -n | tail -1)
+    CIP="10.8.0.$((LAST + 1))"
+    cat >> /etc/wireguard/wg0.conf << PEERCFG
+
+# Client: $CNAME
+[Peer]
+PublicKey = $CPUB
+AllowedIPs = $CIP/32
+PEERCFG
+    wg syncconf wg0 <(wg-quick strip wg0)
+    CFG="/root/wg-clients/${CNAME}.conf"
+    cat > "$CFG" << WGCLIENT
+[Interface]
+PrivateKey = $CPREV
+Address = $CIP/24
+DNS = 1.1.1.1, 8.8.8.8
+
+[Peer]
+PublicKey = $SPUB
+Endpoint = $MY_IP:51820
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25
+WGCLIENT
+    clear
+    echo "Config WireGuard: $CFG"
+    echo ""
+    qrencode -t ansiutf8 < "$CFG"
+    pause_enter
+}
+
+menu_status_detail() {
+    clear
+    print_dbl
+    print_center "[ DETAIL STATUS SEMUA SERVICE ]" "$TH"
+    print_dbl
+    for pair in \
+        "ssh (OpenSSH :22/109/143/442)|ssh" \
+        "ssh-ws (:2082->143)|ssh-ws" \
+        "haproxy (:443 TLS/SSL)|haproxy" \
+        "nginx (:80/:8443)|nginx" \
+        "badvpn-7100|badvpn-7100" \
+        "badvpn-7200|badvpn-7200" \
+        "badvpn-7300|badvpn-7300" \
+        "wg-quick@wg0 (:51820)|wg-quick@wg0" \
+        "openvpn@server (:1194)|openvpn@server" \
+        "vnstat (Bandwidth)|vnstat" \
+        "xray|xray"; do
+        local label="${pair%%|*}" svc="${pair##*|}" st_txt
+        if systemctl is-active "$svc" >/dev/null 2>&1; then
+            st_txt="${GR}RUNNING${NC}"
+        else
+            st_txt="${RD}STOPPED${NC}"
+        fi
+        printf "  %-32s : %b\n" "$label" "$st_txt"
+    done
+    print_dbl
+    pause_enter
+}
+
+menu_limit_monitor() {
+    clear
+    print_dbl
+    print_center "[ LIMIT IP & KUOTA MONITOR ]" "$TH"
+    print_dbl
+    echo -e "  Limit IP    : $([[ "$LIMIT_IP_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+    echo -e "  Limit Kuota : $([[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+    echo -e "  Auto Lock   : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (Lock)${NC}" || echo -e "${YL}OFF (Kick only)${NC}")"
+    print_sgl
+    echo "  [ Jalankan pengecekan manual sekarang? ]"
+    read -rp "  [1] Jalankan limit-guard  [2] Lihat log pelanggaran  [0] Kembali : " LOPT
+    case "$LOPT" in
+        1)
+            /usr/local/bin/limit-guard
+            echo -e "${GR}[+] Pengecekan limit selesai.${NC}"
+            pause_enter
+            ;;
+        2)
+            clear
+            echo "=== LOG LIMIT (/var/log/tunnel-limit.log) ==="
+            tail -n 30 /var/log/tunnel-limit.log 2>/dev/null || echo "Belum ada log."
+            pause_enter
+            ;;
+        *) return ;;
+    esac
+}
+
+menu_restart_all() {
+    echo "[*] Merestart semua service..."
+    sshd -t 2>/dev/null && systemctl restart ssh
+    systemctl restart ssh-ws nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 vnstat 2>/dev/null || true
+    systemctl reset-failed xray 2>/dev/null || true
+    systemctl restart xray 2>/dev/null || true
+    systemctl restart wg-quick@wg0 2>/dev/null || true
+    systemctl restart openvpn@server 2>/dev/null || true
+    echo -e "${GR}[+] Semua service selesai direstart!${NC}"
+    sleep 1
+}
+
+menu_backup() {
+    clear
+    print_dbl
+    print_center "[ BACKUP & RESTORE DATA ]" "$TH"
+    print_dbl
+    echo "  [1] Buat Backup (/root/backup-tunnel.tar.gz)"
+    echo "  [2] Restore dari /root/backup-tunnel.tar.gz"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-2]: " BOPT
+    case "$BOPT" in
+        1)
+            tar -czf /root/backup-tunnel.tar.gz /etc/tunnel /usr/local/etc/xray /etc/openvpn /etc/wireguard /etc/haproxy 2>/dev/null
+            echo -e "${GR}[+] Backup tersimpan: /root/backup-tunnel.tar.gz${NC}"
+            pause_enter
+            ;;
+        2)
+            if [[ -f /root/backup-tunnel.tar.gz ]]; then
+                tar -xzf /root/backup-tunnel.tar.gz -C /
+                /usr/local/bin/ssh-mgr sync-iptables
+                menu_restart_all
+                echo -e "${GR}[+] Restore selesai!${NC}"
+            else
+                echo -e "${RD}[-] File /root/backup-tunnel.tar.gz tidak ditemukan.${NC}"
+            fi
+            pause_enter
+            ;;
+        *) return ;;
+    esac
+}
+
+menu_banner_client() {
+    clear
+    print_dbl
+    print_center "[ BANNER SSH & NAMA CLIENT ]" "$TH"
+    print_dbl
+    echo "  [1] Ubah Nama Client Header (sekarang: ${CLIENT_NAME})"
+    echo "  [2] Ubah Banner SSH (/etc/issue.net)"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-2]: " COPT
+    case "$COPT" in
+        1)
+            read -rp "Nama Client baru: " NCNAME
+            if [[ -n "$NCNAME" ]]; then
+                CLIENT_NAME="$NCNAME"
+                save_conf
+                echo -e "${GR}[+] Nama client diubah ke: $CLIENT_NAME${NC}"
+            fi
+            pause_enter
+            ;;
+        2)
+            echo "Masukkan teks banner baru (1 baris atau ketik selesai, akhiri Ctrl+D):"
+            cat > /etc/issue.net
+            sshd -t 2>/dev/null && systemctl reload ssh
+            echo -e "${GR}[+] Banner /etc/issue.net diperbarui!${NC}"
+            pause_enter
+            ;;
+        *) return ;;
+    esac
+}
+
+# =====================================================================
+# MAIN LOOP
+# =====================================================================
+while true; do
+    show_main_menu
+    read -rp "Select From option [1-10, r, or x] : " OPT
+    case "$OPT" in
+        1) menu_ssh ;;
+        2) menu_xray ;;
+        3) menu_domain ;;
+        4) menu_warna ;;
+        5) menu_wireguard ;;
+        6) menu_status_detail ;;
+        7) menu_limit_monitor ;;
+        8) menu_restart_all ;;
+        9) menu_backup ;;
+        10) menu_banner_client ;;
+        r|R)
+            read -rp "Yakin reboot server sekarang? [y/N]: " RB
+            [[ "$RB" =~ ^[Yy]$ ]] && reboot
+            ;;
+        x|X|0) exit 0 ;;
+        *) echo "Pilihan tidak valid."; sleep 1 ;;
+    esac
+done
