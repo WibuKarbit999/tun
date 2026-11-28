@@ -105,13 +105,13 @@ systemctl enable --now badvpn-${PORT} > /dev/null 2>&1
 done
 
 # ===========================================================
-# 5. Setup WebSocket Proxy (ws-ssh :2082), Nginx (:80 & :8443), HAProxy (:443 TLS)
+# 5. Setup WebSocket Proxy (ssh-ws :2082), Nginx (:80 & :8443), HAProxy (:443 TLS)
 #    Port 443 didemux oleh HAProxy: SSH Direct SSL → OpenSSH :143, HTTP/WS → Nginx :8443
 #    Ganti "yourdomain.com" setelah install dengan: menu → [9]
 # ===========================================================
-echo -e "${YELLOW}[5/8] Mengonfigurasi ws-ssh (socat+Bash), Nginx (:80/:8443) & HAProxy (:443 TLS)...${NC}"
+echo -e "${YELLOW}[5/8] Mengonfigurasi ssh-ws (socat+Bash Enhanced), Nginx (:80/:8443) & HAProxy (:443 TLS)...${NC}"
 
-cat <<'WSSSH' > /usr/local/bin/ws-ssh
+cat <<'SSHWS' > /usr/local/bin/ssh-ws
 #!/usr/bin/env bash
 WS_KEY=""
 while IFS= read -r -t 10 line; do
@@ -131,24 +131,39 @@ else
     printf 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
 fi
 
-exec /usr/bin/socat -T 300 - TCP:127.0.0.1:143
-WSSSH
-chmod +x /usr/local/bin/ws-ssh
+exec 3<>/dev/tcp/127.0.0.1/143 || exit 1
+IFS= read -r -t 5 srv_banner <&3 || exit 1
+printf '%s\n' "$srv_banner"
 
-cat <<EOF > /etc/systemd/system/ws-ssh.service
+first_ssh=""
+for _ in $(seq 1 20); do
+    IFS= read -r -t 10 cli_line || exit 0
+    if [[ "$cli_line" == SSH-* ]]; then
+        first_ssh="$cli_line"
+        break
+    fi
+done
+[[ -z "$first_ssh" ]] && exit 0
+printf '%s\n' "$first_ssh" >&3
+
+exec /usr/bin/socat -T 300 STDIO FD:3
+SSHWS
+chmod +x /usr/local/bin/ssh-ws
+
+cat <<EOF > /etc/systemd/system/ssh-ws.service
 [Unit]
-Description=SSH WebSocket Proxy (socat + Bash on 127.0.0.1:2082)
+Description=SSH WebSocket Enhanced Proxy (socat + Bash on 127.0.0.1:2082)
 After=network.target
 
 [Service]
-ExecStart=/usr/bin/socat TCP-LISTEN:2082,bind=127.0.0.1,reuseaddr,fork EXEC:/usr/local/bin/ws-ssh
+ExecStart=/usr/bin/socat TCP-LISTEN:2082,bind=127.0.0.1,reuseaddr,fork EXEC:/usr/local/bin/ssh-ws
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now ws-ssh
+systemctl enable --now ssh-ws
 
 # Install acme.sh (100% pure shell, tanpa Python) dengan default CA Let's Encrypt
 if [[ ! -x /root/.acme.sh/acme.sh ]]; then
@@ -1799,7 +1814,7 @@ show_main_menu() {
     echo -e "                 ${TH}[ SERVICE STATUS - ${st_overall} ${TH}]${NC}"
     print_sgl
     printf "${WH}%-6s${NC} : %b   ${WH}%-5s${NC} : %b   ${WH}%-8s${NC} : ${TH}%-5s${NC}\n" \
-        "PROXY" "$(svc_on_off ws-ssh)" "SSH" "$(svc_on_off ssh)" "ACCOUNT" "$ssh_cnt"
+        "PROXY" "$(svc_on_off ssh-ws)" "SSH" "$(svc_on_off ssh)" "ACCOUNT" "$ssh_cnt"
     printf "${WH}%-6s${NC} : %b   ${WH}%-5s${NC} : %b   ${WH}%-8s${NC} : ${TH}%-5s${NC}\n" \
         "NGINX" "$(svc_on_off nginx)" "XRAY" "$(svc_on_off xray)" "ACCOUNT" "$xray_cnt"
     print_dbl
@@ -2243,7 +2258,7 @@ menu_status_detail() {
     print_dbl
     for pair in \
         "ssh (OpenSSH :22/109/143/442)|ssh" \
-        "ws-ssh (:2082->143)|ws-ssh" \
+        "ssh-ws (:2082->143)|ssh-ws" \
         "haproxy (:443 TLS/SSL)|haproxy" \
         "nginx (:80/:8443)|nginx" \
         "badvpn-7100|badvpn-7100" \
@@ -2295,7 +2310,7 @@ menu_limit_monitor() {
 menu_restart_all() {
     echo "[*] Merestart semua service..."
     sshd -t 2>/dev/null && systemctl restart ssh
-    systemctl restart ws-ssh nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 vnstat 2>/dev/null || true
+    systemctl restart ssh-ws nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 vnstat 2>/dev/null || true
     systemctl reset-failed xray 2>/dev/null || true
     systemctl restart xray 2>/dev/null || true
     systemctl restart wg-quick@wg0 2>/dev/null || true

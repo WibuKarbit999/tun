@@ -5,7 +5,7 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
 ## Fitur Utama
 - **OpenSSH Multi-Port (`22`, `109`, `143`, `442`)**: Banner `/etc/issue.net` + algoritma legacy (`diffie-hellman-group14-sha1`, `ssh-rsa`, `aes128-cbc`, `hmac-sha1`) untuk client Android (`HTTP Custom`, `HTTP Injector`, dll).
 - **HAProxy (`:443`) ALPN `h2,http/1.1` + Nginx (`:80`, `:8443`, `:8444` proxy_protocol)**: Demux SSH-SSL Direct, HTTP/1.1 WebSocket & HTTPUpgrade, serta HTTP/2 gRPC & XHTTP dengan Real-IP forwarding.
-- **Pure-Bash `ws-ssh` (`socat` + Bash)**: SSH over WebSocket (`80` & `443` di `/` dan `/ssh-ws`).
+- **Pure-Bash `ssh-ws` (`socat` + Bash Enhanced)**: SSH over WebSocket (`80` & `443` di `/` dan `/ssh-ws`), auto-filter sisa header split payload.
 - **Xray Core (`WS`, `gRPC`, `HTTPUpgrade`, `XHTTP`, `Shadowsocks`)**:
   - WS (`80`/`443`): `/vless`, `/vmess`, `/trojan`
   - gRPC (`443` H2): `vless-grpc`, `vmess-grpc`, `trojan-grpc`
