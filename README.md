@@ -43,11 +43,12 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
 - **Limit IP & Limit Kuota GB (`0 = unlimited`)** + **Trial per Menit**.
 
 ## Instalasi
+Jalankan sebagai `root` (otomatis `apt update`, install `curl wget git screen`, dan menjalankan installer di dalam `screen` agar aman jika SSH terputus):
 ```bash
-git clone https://github.com/WibuKarbit999/tun.git && cd tun && chmod +x setup.sh && bash setup.sh
+apt update -y && apt install -y curl wget git screen && screen -S install bash -c "rm -rf /tmp/tun && git clone --depth 1 https://github.com/WibuKarbit999/tun.git /tmp/tun && chmod +x /tmp/tun/setup.sh && bash /tmp/tun/setup.sh; echo ''; echo 'Selesai. Tekan Enter untuk menutup screen.'; read"
 ```
-Atau sekali jalan:
+Jika SSH terputus di tengah jalan, login ulang lalu sambung lagi ke proses instalasi dengan:
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh)
+screen -r install
 ```
 Setelah selesai, ketik `menu` untuk membuka panel kontrol.
