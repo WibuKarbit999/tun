@@ -7,6 +7,7 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
 .
 ├── setup.sh                  # Installer utama
 ├── versi                     # Versi script
+├── update.sh                 # Update menu/manager tanpa install ulang (akun aman)
 ├── config/
 │   ├── banner.txt            # Banner OpenSSH (/etc/issue.net)
 │   ├── haproxy.cfg           # HAProxy ALPN (h2, http/1.1, SSH-SSL)
@@ -22,6 +23,7 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
 │   ├── ssh-ws                # Pure-Bash Enhanced SSH-WS proxy
 │   └── ssh-ws.service        # Systemd unit ssh-ws
 └── menu/
+    ├── tunnel-lib            # Fungsi bersama (warna, tabel Check Users, helper kuota)
     ├── menu                  # Panel kontrol interaktif
     ├── ssh-mgr               # Pengelola akun SSH/OVPN + Limit IP & Kuota
     ├── xray-mgr              # Pengelola akun Xray per-UUID + Limit IP & Kuota
@@ -40,7 +42,19 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
   - Shadowsocks (`8388` `chacha20-ietf-poly1305`)
 - **OpenVPN (`1194/UDP` PAM Auth)** terpadu dengan akun SSH/WS/SSL (`/root/client-udp-1194.ovpn`) + **WireGuard (`51820/UDP`)** + **BadVPN (`7100/7200/7300`)**.
 - **SSL Otomatis via `acme.sh`** (Let's Encrypt, pure shell) + verifikasi DNS 1–30x.
-- **Limit IP & Limit Kuota GB (`0 = unlimited`)** + **Trial per Menit**.
+- **Limit IP & Limit Kuota GB (`0 = unlimited`)** + **Trial per Menit** untuk SSH/WS/OVPN dan Xray (VMess, VLESS, Trojan, Shadowsocks per-user).
+- **Check Users**: tabel `Username | Kuota (pakai/limit) | Limit IP | Login IP` di menu SSH & Xray.
+- **Limit IP**: melebihi batas => akun di-**lock `LOCK_HOURS` jam** (atur di menu *Auto Lock*), lalu dibuka otomatis.
+- **Kuota habis**: akun **tidak di-lock**; koneksi tetap hidup tetapi internetnya diblokir (timeout).
+  SSH = iptables per-UID (sesi SSH dibiarkan), OpenVPN = iptables per IP virtual, Xray = routing user -> blackhole.
+- **Change Limit IP / Change Limit Kuota** (`50` = set 50GB, `+50` = tambah 50GB tanpa reset pemakaian), **Lock / Unlock**, **Renew** (kuota baru + reset 0 + masa aktif hari).
+
+## Update dari versi lama
+```bash
+cd /tmp/tun && git pull   # atau salin file baru
+bash update.sh
+```
+Catatan Login IP: Xray dihitung dari IP unik di access log (3 menit terakhir); SSH-WS/SSH-SSL terlihat dari `127.0.0.1` sehingga dihitung per koneksi.
 
 ## Instalasi
 Jalankan sebagai `root` (otomatis `apt update`, install `curl wget git screen`, dan menjalankan installer di dalam `screen` agar aman jika SSH terputus):

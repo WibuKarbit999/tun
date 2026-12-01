@@ -17,11 +17,13 @@ CLIENT_NAME="wibukarbit"
 THEME="blue"
 LIMIT_IP_ENABLED=1
 LIMIT_QUOTA_ENABLED=1
-AUTO_KILL_LOCK=0
+AUTO_KILL_LOCK=1
+LOCK_HOURS=3
 ISP_CACHE=""
 EOF
 fi
 source "$CONF_FILE"
+LOCK_HOURS="${LOCK_HOURS:-3}"
 
 MY_IP=$(curl -s4 --max-time 3 icanhazip.com 2>/dev/null || ip -4 addr show scope global | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
 DEF_IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1)
@@ -60,6 +62,7 @@ THEME="${THEME}"
 LIMIT_IP_ENABLED=${LIMIT_IP_ENABLED}
 LIMIT_QUOTA_ENABLED=${LIMIT_QUOTA_ENABLED}
 AUTO_KILL_LOCK=${AUTO_KILL_LOCK}
+LOCK_HOURS=${LOCK_HOURS}
 ISP_CACHE="${ISP_CACHE}"
 EOF
 }
@@ -107,7 +110,7 @@ svc_on_off() {
 
 pause_enter() {
     echo ""
-    read -rp "Tekan Enter untuk kembali..." _
+    read -rp "Tekan Enter untuk kembali ke menu..." _
 }
 
 # =====================================================================
@@ -192,15 +195,68 @@ show_main_menu() {
 }
 
 # =====================================================================
+# HELPER MENU
+# =====================================================================
+badge() { [[ "$1" -eq 1 ]] && echo -e "${GR}ON ${NC}" || echo -e "${RD}OFF${NC}"; }
+
+menu_autolock() {
+    clear
+    print_dbl
+    print_center "[ AUTO LOCK LIMIT IP ]" "$TH"
+    print_dbl
+    echo -e "  Status      : $(badge "$AUTO_KILL_LOCK")"
+    echo -e "  Lama lock   : ${TH}${LOCK_HOURS} jam${NC}"
+    echo "  Akun yang melebihi Limit IP di-lock selama itu,"
+    echo "  lalu dibuka otomatis. (OFF = hanya di-kick)"
+    print_sgl
+    echo "  [1] Aktif/Nonaktifkan Auto Lock"
+    echo "  [2] Ubah lama lock (jam)"
+    echo "  [0] Kembali"
+    read -rp "  Pilih : " AOPT
+    case "$AOPT" in
+        1) AUTO_KILL_LOCK=$(( 1 - AUTO_KILL_LOCK )); save_conf ;;
+        2)
+            read -rp "  Lama lock (jam, angka): " H
+            if [[ "$H" =~ ^[0-9]+$ && "$H" -gt 0 ]]; then LOCK_HOURS="$H"; save_conf
+                echo -e "${GR}[+] Lama lock diubah ke ${H} jam.${NC}"
+            else echo -e "${RD}[-] Harus angka > 0.${NC}"; fi
+            sleep 1 ;;
+    esac
+}
+
+ask_proto() {  # -> set XPROTO
+    echo "  [1] VMess   [2] VLESS   [3] Trojan   [4] Shadowsocks"
+    read -rp "Protokol [1-4]           : " PSEL
+    case "$PSEL" in
+        1) XPROTO=vmess ;; 2) XPROTO=vless ;; 3) XPROTO=trojan ;; 4) XPROTO=shadowsocks ;;
+        *) XPROTO=""; echo "Protokol tidak valid."; return 1 ;;
+    esac
+}
+
+# Tanya username lalu tentukan protokolnya (otomatis bila hanya satu) -> XPROTO, XUSER
+pick_xray_user() {
+    XPROTO=""; XUSER=""
+    read -rp "Username                 : " XUSER
+    [[ -z "$XUSER" ]] && return 1
+    local protos cnt
+    protos=$(/usr/local/bin/xray-mgr protos "$XUSER" 2>/dev/null)
+    cnt=$(grep -c . <<< "$protos")
+    if [[ "$cnt" -eq 0 ]]; then echo -e "${RD}[-] Username '$XUSER' tidak ditemukan.${NC}"; return 1
+    elif [[ "$cnt" -eq 1 ]]; then XPROTO="$protos"
+    else
+        echo "  Username dipakai di beberapa protokol: $(echo $protos)"
+        read -rp "Protokol                 : " XPROTO
+        grep -qx "$XPROTO" <<< "$protos" || { echo -e "${RD}[-] Protokol tidak cocok.${NC}"; return 1; }
+    fi
+    return 0
+}
+
+# =====================================================================
 # SUBMENU 1: SSH - OPENSSH - OPENVPN
 # =====================================================================
 menu_ssh() {
     while true; do
         clear
-        local ip_badge kill_badge
-        [[ "$LIMIT_IP_ENABLED" -eq 1 ]] && ip_badge="${GR}ON ${NC}" || ip_badge="${RD}OFF${NC}"
-        [[ "$AUTO_KILL_LOCK" -eq 1 ]] && kill_badge="${GR}ON ${NC}" || kill_badge="${RD}OFF${NC}"
-
         print_dbl
         print_center "[ SSH - OPENSSH - OPENVPN ]" "$TH"
         print_dbl
@@ -217,30 +273,27 @@ menu_ssh() {
         print_center "[ SECURITY & SETTINGS ]" "$WH"
         print_sgl
         echo ""
-        printf "${TH}(8)${NC}  ${WH}%-23s${NC} ${TH}(11)${NC} ${WH}Toggle Limit IP  [%b]${NC}\n" "Lock Account" "$ip_badge"
-        printf "${TH}(9)${NC}  ${WH}%-23s${NC} ${TH}(12)${NC} ${WH}Auto Kill Lock   [%b]${NC}\n" "Unlock Account" "$kill_badge"
-        printf "${TH}(10)${NC} ${WH}%-23s${NC}\n" "Edit Limit IP & Quota"
+        printf "${TH}(8)${NC}  ${WH}%-23s${NC} ${TH}(12)${NC} ${WH}%-23s${NC}\n" "Lock Account" "Change Limit Kuota"
+        printf "${TH}(9)${NC}  ${WH}%-23s${NC} ${TH}(13)${NC} ${WH}Limit IP    [%b]${NC}\n" "Unlock Account" "$(badge "$LIMIT_IP_ENABLED")"
+        printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Limit Kuota [%b]${NC}\n" "Change Limit IP" "$(badge "$LIMIT_QUOTA_ENABLED")"
+        printf "${TH}(11)${NC} ${WH}Auto Lock [%b %sJ]${NC}  ${TH}(15)${NC} ${WH}%-23s${NC}\n" "$(badge "$AUTO_KILL_LOCK")" "$LOCK_HOURS" "Account Details"
         echo ""
-        print_sgl
-        print_center "[ OTHER OPTIONS ]" "$WH"
-        print_sgl
-        echo ""
-        printf "${TH}(13)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}%-23s${NC}\n" "Account Details" "Check Login / Active"
-        echo ""
-        printf "   ${TH}(15)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
+        printf "   ${TH}(16)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
         print_dbl
         echo ""
-        read -rp "Select From Options [1-15 or x] : " SOPT
+        read -rp "Select From Options [1-16 or x] : " SOPT
         case "$SOPT" in
-            1|14)
+            1)
                 clear
-                /usr/local/bin/ssh-mgr check-login
+                /usr/local/bin/ssh-mgr check-users
                 pause_enter
                 ;;
             2)
                 clear
                 print_center "[ CREATE SSH / WS / SSL / OPENVPN ]" "$TH"
                 print_sgl
+                echo -e "${YL}Info: lewat Limit IP => akun di-lock ${LOCK_HOURS} jam (Auto Lock $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo ON || echo OFF)).${NC}"
+                echo -e "${YL}      Kuota habis => akun tetap konek tapi internet diblokir.${NC}"
                 read -rp "Username               : " U
                 read -rp "Password               : " P
                 read -rp "Masa Aktif (hari)      : " D
@@ -263,8 +316,9 @@ menu_ssh() {
                 /usr/local/bin/ssh-mgr list
                 echo ""
                 read -rp "Username               : " U
-                read -rp "Tambah Hari            : " D
-                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr renew "$U" "${D:-30}"
+                read -rp "Kuota GB baru (0=unl)  : " QGB
+                read -rp "Masa Aktif (hari)      : " D
+                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr renew "$U" "${D:-30}" "${QGB:-0}"
                 pause_enter
                 ;;
             5)
@@ -298,15 +352,15 @@ menu_ssh() {
                 clear
                 /usr/local/bin/ssh-mgr list
                 echo ""
-                read -rp "Username yang di-lock  : " U
+                read -rp "Username               : " U
                 [[ -n "$U" ]] && /usr/local/bin/ssh-mgr lock "$U"
                 pause_enter
                 ;;
             9)
                 clear
-                /usr/local/bin/ssh-mgr list
+                /usr/local/bin/ssh-mgr list-locked
                 echo ""
-                read -rp "Username yang di-unlock: " U
+                read -rp "Username               : " U
                 [[ -n "$U" ]] && /usr/local/bin/ssh-mgr unlock "$U"
                 pause_enter
                 ;;
@@ -315,20 +369,26 @@ menu_ssh() {
                 /usr/local/bin/ssh-mgr list
                 echo ""
                 read -rp "Username               : " U
-                read -rp "Limit IP (0=unlimited) : " LIP
-                read -rp "Limit Kuota GB (0=unl) : " QGB
-                [[ -n "$U" ]] && /usr/local/bin/ssh-mgr edit-limit "$U" "${LIP:-0}" "${QGB:-0}"
+                read -rp "Limit IP baru (0=unl)  : " LIP
+                [[ -n "$U" && -n "$LIP" ]] && /usr/local/bin/ssh-mgr edit-ip "$U" "$LIP"
                 pause_enter
                 ;;
-            11)
-                LIMIT_IP_ENABLED=$(( 1 - LIMIT_IP_ENABLED ))
-                save_conf
-                ;;
+            11) menu_autolock ;;
             12)
-                AUTO_KILL_LOCK=$(( 1 - AUTO_KILL_LOCK ))
-                save_conf
+                clear
+                /usr/local/bin/ssh-mgr list
+                echo ""
+                echo "Isi angka = limit baru, atau +angka = tambah (mis. +50). Pemakaian TIDAK di-reset."
+                read -rp "Username               : " U
+                read -rp "Limit Kuota GB         : " QGB
+                [[ -n "$U" && -n "$QGB" ]] && /usr/local/bin/ssh-mgr edit-quota "$U" "$QGB"
+                pause_enter
                 ;;
-            13)
+            13) LIMIT_IP_ENABLED=$(( 1 - LIMIT_IP_ENABLED )); save_conf ;;
+            14) LIMIT_QUOTA_ENABLED=$(( 1 - LIMIT_QUOTA_ENABLED )); save_conf
+                /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+                /usr/local/bin/xray-mgr sync-block >/dev/null 2>&1 || true ;;
+            15)
                 clear
                 /usr/local/bin/ssh-mgr list
                 echo ""
@@ -337,7 +397,7 @@ menu_ssh() {
                 [[ -n "$U" ]] && /usr/local/bin/ssh-mgr details "$U"
                 pause_enter
                 ;;
-            15) return ;;
+            16) return ;;
             x|X|0) exit 0 ;;
             *) echo "Pilihan tidak valid."; sleep 1 ;;
         esac
@@ -345,137 +405,140 @@ menu_ssh() {
 }
 
 # =====================================================================
-# SUBMENU 2: XRAY MANAGER (VMESS / VLESS / TROJAN)
+# SUBMENU 2: XRAY MANAGER (VMESS / VLESS / TROJAN / SHADOWSOCKS)
 # =====================================================================
 menu_xray() {
     while true; do
         clear
-        local q_badge
-        [[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && q_badge="${GR}ON ${NC}" || q_badge="${RD}OFF${NC}"
-
         print_dbl
-        print_center "[ XRAY - VMESS - VLESS - TROJAN ]" "$TH"
+        print_center "[ XRAY MANAGER ]" "$TH"
         print_dbl
         print_sgl
         print_center "[ ACCOUNT MANAGEMENT ]" "$WH"
         print_sgl
         echo ""
-        printf "${TH}(1)${NC}  ${WH}%-23s${NC} ${TH}(6)${NC}  ${WH}%-23s${NC}\n" "Create VMess" "Trial Trojan (Menit)"
-        printf "${TH}(2)${NC}  ${WH}%-23s${NC} ${TH}(7)${NC}  ${WH}%-23s${NC}\n" "Trial VMess (Menit)" "List Accounts"
-        printf "${TH}(3)${NC}  ${WH}%-23s${NC} ${TH}(8)${NC}  ${WH}%-23s${NC}\n" "Create VLESS" "Delete Account"
-        printf "${TH}(4)${NC}  ${WH}%-23s${NC} ${TH}(9)${NC}  ${WH}%-23s${NC}\n" "Trial VLESS (Menit)" "Renew Account"
-        printf "${TH}(5)${NC}  ${WH}%-23s${NC}\n" "Create Trojan"
+        printf "${TH}(1)${NC}  ${WH}%-23s${NC} ${TH}(5)${NC}  ${WH}%-23s${NC}\n" "Check Users" "Delete Account"
+        printf "${TH}(2)${NC}  ${WH}%-23s${NC} ${TH}(6)${NC}  ${WH}%-23s${NC}\n" "List Member" "Renew Account"
+        printf "${TH}(3)${NC}  ${WH}%-23s${NC} ${TH}(7)${NC}  ${WH}%-23s${NC}\n" "Create Account" "Account Details"
+        printf "${TH}(4)${NC}  ${WH}%-23s${NC}\n" "Trial Account"
         echo ""
         print_sgl
         print_center "[ SECURITY & SETTINGS ]" "$WH"
         print_sgl
         echo ""
-        printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(13)${NC} ${WH}%-23s${NC}\n" "Lock Account" "Account Details"
-        printf "${TH}(11)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Limit Quota      [%b]${NC}\n" "Unlock Account" "$q_badge"
-        printf "${TH}(12)${NC} ${WH}%-23s${NC}\n" "Edit Limit IP & Quota"
+        printf "${TH}(8)${NC}  ${WH}%-23s${NC} ${TH}(12)${NC} ${WH}Limit IP    [%b]${NC}\n" "Lock Account" "$(badge "$LIMIT_IP_ENABLED")"
+        printf "${TH}(9)${NC}  ${WH}%-23s${NC} ${TH}(13)${NC} ${WH}Limit Kuota [%b]${NC}\n" "Unlock Account" "$(badge "$LIMIT_QUOTA_ENABLED")"
+        printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Auto Lock [%b %sJ]${NC}\n" "Change Limit IP" "$(badge "$AUTO_KILL_LOCK")" "$LOCK_HOURS"
+        printf "${TH}(11)${NC} ${WH}%-23s${NC}\n" "Change Limit Kuota"
         echo ""
         printf "   ${TH}(15)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
         print_dbl
         echo ""
         read -rp "Select From Options [1-15 or x] : " XOPT
         case "$XOPT" in
-            1|3|5)
-                local P="vmess"
-                [[ "$XOPT" == "3" ]] && P="vless"
-                [[ "$XOPT" == "5" ]] && P="trojan"
+            1)
                 clear
-                print_center "[ CREATE ${P^^} (PER UUID) ]" "$TH"
-                print_sgl
-                read -rp "Username               : " XUSER
-                read -rp "Masa Aktif (hari)      : " XDAYS
-                read -rp "Limit IP (0=unlimited) : " LIP
-                read -rp "Limit Kuota GB (0=unl) : " QGB
-                clear
-                /usr/local/bin/xray-mgr add "$P" "$XUSER" "${XDAYS:-30}" d "${LIP:-0}" "${QGB:-0}"
+                /usr/local/bin/xray-mgr check-users
                 pause_enter
                 ;;
-            2|4|6)
-                local P="vmess"
-                [[ "$XOPT" == "4" ]] && P="vless"
-                [[ "$XOPT" == "6" ]] && P="trojan"
+            2)
                 clear
-                print_center "[ TRIAL ${P^^} (MENIT) ]" "$TH"
+                /usr/local/bin/xray-mgr list
+                pause_enter
+                ;;
+            3)
+                clear
+                print_center "[ CREATE XRAY ACCOUNT ]" "$TH"
                 print_sgl
+                echo -e "${YL}Info: lewat Limit IP => akun di-lock ${LOCK_HOURS} jam (Auto Lock $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo ON || echo OFF)).${NC}"
+                echo -e "${YL}      Kuota habis => akun tetap konek tapi internet diblokir.${NC}"
+                ask_proto || { pause_enter; continue; }
+                read -rp "Username                 : " XUSER
+                read -rp "Masa Aktif (hari)        : " XDAYS
+                read -rp "Limit IP (0=unlimited)   : " LIP
+                read -rp "Limit Kuota GB (0=unl)   : " QGB
+                clear
+                /usr/local/bin/xray-mgr add "$XPROTO" "$XUSER" "${XDAYS:-30}" d "${LIP:-0}" "${QGB:-0}"
+                pause_enter
+                ;;
+            4)
+                clear
+                print_center "[ TRIAL XRAY (MENIT) ]" "$TH"
+                print_sgl
+                ask_proto || { pause_enter; continue; }
                 read -rp "Durasi Trial (menit, default 60) : " XMINS
                 read -rp "Limit IP (0=unlimited)           : " LIP
                 read -rp "Limit Kuota GB (0=unlimited)     : " QGB
-                local XUSER="trial-$(tr -dc 'a-z0-9' </dev/urandom | head -c 4)"
+                XUSER="trial-$(tr -dc 'a-z0-9' </dev/urandom | head -c 4)"
                 clear
-                /usr/local/bin/xray-mgr add "$P" "$XUSER" "${XMINS:-60}" m "${LIP:-1}" "${QGB:-0}"
+                /usr/local/bin/xray-mgr add "$XPROTO" "$XUSER" "${XMINS:-60}" m "${LIP:-1}" "${QGB:-0}"
+                pause_enter
+                ;;
+            5)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                pick_xray_user && /usr/local/bin/xray-mgr del "$XPROTO" "$XUSER"
+                pause_enter
+                ;;
+            6)
+                clear
+                /usr/local/bin/xray-mgr list
+                echo ""
+                if pick_xray_user; then
+                    read -rp "Kuota GB baru (0=unl)    : " QGB
+                    read -rp "Masa Aktif (hari)        : " XDAYS
+                    /usr/local/bin/xray-mgr renew "$XPROTO" "$XUSER" "${XDAYS:-30}" "${QGB:-0}"
+                fi
                 pause_enter
                 ;;
             7)
                 clear
                 /usr/local/bin/xray-mgr list
+                echo ""
+                if pick_xray_user; then clear; /usr/local/bin/xray-mgr details "$XPROTO" "$XUSER"; fi
                 pause_enter
                 ;;
             8)
                 clear
                 /usr/local/bin/xray-mgr list
                 echo ""
-                read -rp "Protokol (vmess/vless/trojan): " P
-                read -rp "Username                     : " XUSER
-                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr del "$P" "$XUSER"
+                pick_xray_user && /usr/local/bin/xray-mgr lock "$XPROTO" "$XUSER"
                 pause_enter
                 ;;
             9)
                 clear
-                /usr/local/bin/xray-mgr list
+                /usr/local/bin/xray-mgr list-locked
                 echo ""
-                read -rp "Protokol (vmess/vless/trojan): " P
-                read -rp "Username                     : " XUSER
-                read -rp "Tambah Hari                  : " XDAYS
-                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr renew "$P" "$XUSER" "${XDAYS:-30}"
+                pick_xray_user && /usr/local/bin/xray-mgr unlock "$XPROTO" "$XUSER"
                 pause_enter
                 ;;
             10)
                 clear
                 /usr/local/bin/xray-mgr list
                 echo ""
-                read -rp "Protokol (vmess/vless/trojan): " P
-                read -rp "Username                     : " XUSER
-                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr lock "$P" "$XUSER"
+                if pick_xray_user; then
+                    read -rp "Limit IP baru (0=unl)    : " LIP
+                    [[ -n "$LIP" ]] && /usr/local/bin/xray-mgr edit-ip "$XPROTO" "$XUSER" "$LIP"
+                fi
                 pause_enter
                 ;;
             11)
                 clear
                 /usr/local/bin/xray-mgr list
                 echo ""
-                read -rp "Protokol (vmess/vless/trojan): " P
-                read -rp "Username                     : " XUSER
-                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr unlock "$P" "$XUSER"
+                echo "Isi angka = limit baru, atau +angka = tambah (mis. +50). Pemakaian TIDAK di-reset."
+                if pick_xray_user; then
+                    read -rp "Limit Kuota GB           : " QGB
+                    [[ -n "$QGB" ]] && /usr/local/bin/xray-mgr edit-quota "$XPROTO" "$XUSER" "$QGB"
+                fi
                 pause_enter
                 ;;
-            12)
-                clear
-                /usr/local/bin/xray-mgr list
-                echo ""
-                read -rp "Protokol (vmess/vless/trojan): " P
-                read -rp "Username                     : " XUSER
-                read -rp "Limit IP (0=unlimited)       : " LIP
-                read -rp "Limit Kuota GB (0=unlimited) : " QGB
-                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr edit-limit "$P" "$XUSER" "${LIP:-0}" "${QGB:-0}"
-                pause_enter
-                ;;
-            13)
-                clear
-                /usr/local/bin/xray-mgr list
-                echo ""
-                read -rp "Protokol (vmess/vless/trojan): " P
-                read -rp "Username                     : " XUSER
-                clear
-                [[ -n "$P" && -n "$XUSER" ]] && /usr/local/bin/xray-mgr details "$P" "$XUSER"
-                pause_enter
-                ;;
-            14)
-                LIMIT_QUOTA_ENABLED=$(( 1 - LIMIT_QUOTA_ENABLED ))
-                save_conf
-                ;;
+            12) LIMIT_IP_ENABLED=$(( 1 - LIMIT_IP_ENABLED )); save_conf ;;
+            13) LIMIT_QUOTA_ENABLED=$(( 1 - LIMIT_QUOTA_ENABLED )); save_conf
+                /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+                /usr/local/bin/xray-mgr sync-block >/dev/null 2>&1 || true ;;
+            14) menu_autolock ;;
             15) return ;;
             x|X|0) exit 0 ;;
             *) echo "Pilihan tidak valid."; sleep 1 ;;
@@ -646,7 +709,7 @@ menu_limit_monitor() {
     print_dbl
     echo -e "  Limit IP    : $([[ "$LIMIT_IP_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
     echo -e "  Limit Kuota : $([[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
-    echo -e "  Auto Lock   : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (Lock)${NC}" || echo -e "${YL}OFF (Kick only)${NC}")"
+    echo -e "  Auto Lock   : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (lock ${LOCK_HOURS} jam)${NC}" || echo -e "${YL}OFF (Kick only)${NC}")"
     print_sgl
     echo "  [ Jalankan pengecekan manual sekarang? ]"
     read -rp "  [1] Jalankan limit-guard  [2] Lihat log pelanggaran  [0] Kembali : " LOPT

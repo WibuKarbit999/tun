@@ -51,7 +51,9 @@ user nobody
 group nogroup
 persist-key
 persist-tun
-status /var/log/openvpn/openvpn-status.log
+status /var/log/openvpn/openvpn-status.log 10
+status-version 2
+management /run/openvpn-server.sock unix
 verb 3
 plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login
 verify-client-cert none

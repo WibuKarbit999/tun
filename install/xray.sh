@@ -4,11 +4,15 @@ set -euo pipefail
 echo -e "${YELLOW}[5/5] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install > /dev/null 2>&1
 
+mkdir -p /var/log/xray
+touch /var/log/xray/access.log
+chown -R nobody:"$(id -gn nobody 2>/dev/null || echo nogroup)" /var/log/xray 2>/dev/null || true
+
 DEFAULT_UUID=$(xray uuid)
 SS_PASS=$(cat /proc/sys/kernel/random/uuid | tr -d '-' | head -c 16)
 cat <<EOF > /usr/local/etc/xray/config.json
 {
-  "log": { "loglevel": "none" },
+  "log": { "loglevel": "none", "access": "/var/log/xray/access.log" },
   "stats": {},
   "api": { "tag": "api", "services": ["StatsService", "HandlerService"] },
   "policy": {
@@ -32,7 +36,7 @@ cat <<EOF > /usr/local/etc/xray/config.json
     { "port": 8388, "listen": "0.0.0.0", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305" }], "network": "tcp,udp" }, "tag": "shadowsocks" },
     { "listen": "127.0.0.1", "port": 10085, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" }, "tag": "api" }
   ],
-  "outbounds": [{ "protocol": "freedom", "tag": "direct" }]
+  "outbounds": [{ "protocol": "freedom", "tag": "direct" }, { "protocol": "blackhole", "tag": "blocked" }]
 }
 EOF
 
@@ -53,21 +57,26 @@ CLIENT_NAME="wibukarbit"
 THEME="blue"
 LIMIT_IP_ENABLED=1
 LIMIT_QUOTA_ENABLED=1
-AUTO_KILL_LOCK=0
+AUTO_KILL_LOCK=1
+LOCK_HOURS=3
 ISP_CACHE="${ISP_VAL}"
 CONFEOF
 fi
 touch /etc/tunnel/ssh-accounts.db /usr/local/etc/xray/accounts.db
 
+mkdir -p /usr/local/lib
+cp "${REPO_DIR}/menu/tunnel-lib" /usr/local/lib/tunnel-lib
 cp "${REPO_DIR}/menu/ssh-mgr" /usr/local/bin/ssh-mgr
 cp "${REPO_DIR}/menu/xray-mgr" /usr/local/bin/xray-mgr
 cp "${REPO_DIR}/menu/limit-guard" /usr/local/bin/limit-guard
 cp "${REPO_DIR}/menu/menu" /usr/bin/menu
 chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/bin/menu
 
+/usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
+/usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true
 /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
 
 cat <<'CRON' > /etc/cron.d/tunnel-limit-guard
-* * * * * root /usr/local/bin/limit-guard >/dev/null 2>&1
+* * * * * root flock -n /run/tunnel-guard.lock /usr/local/bin/limit-guard >/dev/null 2>&1
 @reboot root /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1
 CRON
