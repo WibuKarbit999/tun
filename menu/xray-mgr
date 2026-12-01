@@ -10,6 +10,7 @@ NGINX_CONF="/etc/nginx/sites-available/tunneling"
 XRAY_ACCESS_LOG="${XRAY_ACCESS_LOG:-/var/log/xray/access.log}"
 LOGIN_WINDOW="${LOGIN_WINDOW:-180}"
 DIRTY_FLAG="${DIRTY_FLAG:-/run/xray-mgr.dirty}"
+KICK_TS_FILE="${USAGE_DIR}/xray_reset.ts"
 SS_METHOD="chacha20-ietf-poly1305"
 
 mkdir -p "$USAGE_DIR" "$(dirname "$DB_PATH")"
@@ -34,6 +35,7 @@ restart_xray() {
     if [[ "${XRAY_NO_RESTART:-0}" == "1" ]]; then touch "$DIRTY_FLAG" 2>/dev/null || true; return 0; fi
     systemctl reset-failed xray >/dev/null 2>&1 || true
     systemctl restart xray
+    date +%s > "$KICK_TS_FILE" 2>/dev/null || true
 }
 
 row_of() { awk -F'|' -v p="$1" -v u="$2" '$1==p && $2==u {print; exit}' "$DB_PATH"; }
@@ -56,23 +58,61 @@ db_update() {
 }
 
 # ------------------------------------------------------------ CONFIG XRAY
-# Pastikan config punya access log (hitung Login IP) & outbound "blocked" (blokir kuota habis).
+xray_service_ug() {
+    local u="" g=""
+    u=$(systemctl show -p User --value xray 2>/dev/null || true)
+    g=$(systemctl show -p Group --value xray 2>/dev/null || true)
+    if [[ -z "$u" ]]; then
+        if id xray >/dev/null 2>&1; then u="xray"; else u="nobody"; fi
+    fi
+    if [[ -z "$g" ]]; then
+        g=$(id -gn "$u" 2>/dev/null || echo nogroup)
+    fi
+    echo "${u}:${g}"
+}
+
+# Pastikan config punya access log (loglevel != none), trustedXForwardedFor (IP asli dari Nginx),
+# policy stats, dan outbound "blocked" (blokir kuota habis).
 cmd_ensure_config() {
     [[ -f "$CONFIG_PATH" ]] || return 0
-    mkdir -p "$(dirname "$XRAY_ACCESS_LOG")"
+    local log_dir ug cur_ug perm_changed=0
+    log_dir=$(dirname "$XRAY_ACCESS_LOG")
+    ug=$(xray_service_ug)
+    mkdir -p "$log_dir"
     touch "$XRAY_ACCESS_LOG"
-    chown nobody:"$(id -gn nobody 2>/dev/null || echo nogroup)" "$(dirname "$XRAY_ACCESS_LOG")" "$XRAY_ACCESS_LOG" 2>/dev/null || true
+    cur_ug=$(stat -c '%U:%G' "$XRAY_ACCESS_LOG" 2>/dev/null || true)
+    if [[ "$cur_ug" != "$ug" ]] || [[ "$(stat -c '%U:%G' "$log_dir" 2>/dev/null || true)" != "$ug" ]]; then
+        perm_changed=1
+    fi
+    chmod 755 "$log_dir" 2>/dev/null || true
+    chmod 644 "$XRAY_ACCESS_LOG" 2>/dev/null || true
+    chown "$ug" "$log_dir" "$XRAY_ACCESS_LOG" 2>/dev/null || true
+
     local tmp; tmp=$(mktemp)
     jq --arg al "$XRAY_ACCESS_LOG" '
-        .log = ((.log // {}) | if ((.access // "") == "") then .access = $al else . end)
+        .log = ((.log // {})
+            | if ((.access // "") == "" or .access == "none") then .access = $al else . end
+            | if ((.loglevel // "") == "" or .loglevel == "none") then .loglevel = "warning" else . end)
+        | .stats = (.stats // {})
+        | .policy = ((.policy // {}) | .levels = ((.levels // {}) | .["0"] = ((.["0"] // {}) + {"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true})))
+        | .inbounds = ((.inbounds // []) | map(
+            if (.listen == "127.0.0.1" and ((.streamSettings.network // "") as $n | ["ws","grpc","httpupgrade","xhttp"] | index($n))) then
+                .streamSettings.sockopt = ((.streamSettings.sockopt // {}) | .trustedXForwardedFor = ["X-Real-IP", "X-Forwarded-For"])
+            else . end))
         | .outbounds = (if any((.outbounds // [])[]; .tag == "blocked") then .outbounds
                         else ((.outbounds // []) + [{"protocol":"blackhole","tag":"blocked"}]) end)
     ' "$CONFIG_PATH" > "$tmp"
     if ! cmp -s "$tmp" "$CONFIG_PATH"; then
         mv "$tmp" "$CONFIG_PATH"; chmod 644 "$CONFIG_PATH"; restart_xray
-        echo "[+] Config xray diperbarui (access log + outbound blocked)."
+        echo "[+] Config xray diperbarui (access log + loglevel warning + real IP + outbound blocked)."
     else
-        rm -f "$tmp"; echo "[+] Config xray sudah up-to-date."
+        rm -f "$tmp"
+        if [[ $perm_changed -eq 1 ]]; then
+            xray api restartlogger --server=127.0.0.1:10085 >/dev/null 2>&1 || restart_xray
+            echo "[+] Permission log xray diperbaiki (${ug}) dan logger direstart."
+        else
+            echo "[+] Config xray sudah up-to-date."
+        fi
     fi
 }
 
@@ -105,7 +145,7 @@ add_to_config() {
                 .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .id != $uid)] + [{"id": $uid, "level": 0, "email": $email}]) else . end)' "$CONFIG_PATH" > "$tmp" ;;
         vmess)
             jq --argjson tags "$tags" --arg uid "$uid" --arg email "$email" '
-                .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .id != $uid)] + [{"id": $uid, "alterId": 0, "email": $email}]) else . end)' "$CONFIG_PATH" > "$tmp" ;;
+                .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .id != $uid)] + [{"id": $uid, "alterId": 0, "level": 0, "email": $email}]) else . end)' "$CONFIG_PATH" > "$tmp" ;;
         trojan)
             jq --argjson tags "$tags" --arg uid "$uid" --arg email "$email" '
                 .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .password != $uid)] + [{"password": $uid, "level": 0, "email": $email}]) else . end)' "$CONFIG_PATH" > "$tmp" ;;
@@ -235,20 +275,45 @@ cmd_accounting() {
         [[ -z "$email" || ! "$bytes" =~ ^[0-9]+$ || "$bytes" -eq 0 ]] && continue
         prev=$(get_bytes "xray_${email}")
         echo $((prev + bytes)) > "${USAGE_DIR}/xray_${email}.bytes"
-    done < <(printf '%s' "$json" | jq -r '.stat[]? | select(.value != null) | "\(.name | split(">>>")[1])|\(.value)"' 2>/dev/null || true)
+    done < <(printf '%s' "$json" | jq -r '.stat[]? | select(.value != null and (.name | test(">>>traffic>>>(up|down)link$"))) | "\(.name | split(">>>")[1])|\(.value)"' 2>/dev/null || true)
 }
 
-# "email jumlah_ip" — IP unik yang aktif di access log dalam LOGIN_WINDOW detik terakhir
+# "email jumlah_ip" — gabungan IP aktif real-time (statsonlineiplist) + access log dalam LOGIN_WINDOW detik terakhir
 cmd_login_counts() {
-    [[ -f "$XRAY_ACCESS_LOG" ]] || return 0
-    local cutoff; cutoff=$(date -d "-${LOGIN_WINDOW} seconds" '+%Y/%m/%d %H:%M:%S')
-    tail -n 30000 "$XRAY_ACCESS_LOG" | awk -v c="$cutoff" '
-        $3 != "from" { next }
-        { ts = $1 " " substr($2, 1, 8); if (ts < c) next
-          i = index($0, " email: "); if (!i) next
-          email = substr($0, i + 8); sub(/[ \t\r].*$/, "", email)
-          src = $4; sub(/^(tcp|udp):/, "", src); sub(/:[0-9]+$/, "", src); gsub(/[\[\]]/, "", src)
-          if (email != "" && src != "") print email, src }' | sort -u | awk '{ c[$1]++ } END { for (e in c) print e, c[e] }'
+    local now_ts cutoff_ts rst_ts=0 cutoff proto user _rest email
+    now_ts=$(date +%s)
+    cutoff_ts=$((now_ts - LOGIN_WINDOW))
+    if [[ -f "$KICK_TS_FILE" ]]; then
+        rst_ts=$(cat "$KICK_TS_FILE" 2>/dev/null || true)
+        [[ "$rst_ts" =~ ^[0-9]+$ && "$rst_ts" -gt "$cutoff_ts" ]] && cutoff_ts="$rst_ts"
+    fi
+    cutoff=$(date -d "@${cutoff_ts}" '+%Y/%m/%d %H:%M:%S')
+    {
+        if [[ -f "$XRAY_ACCESS_LOG" && -s "$XRAY_ACCESS_LOG" ]]; then
+            tail -n 30000 "$XRAY_ACCESS_LOG" | awk -v c="$cutoff" '
+                {
+                    d = $1; gsub(/-/, "/", d)
+                    ts = d " " substr($2, 1, 8)
+                    if (ts < c) next
+                    i = index($0, " email: "); if (!i) next
+                    email = substr($0, i + 8); sub(/[ \t\r].*$/, "", email)
+                    src = ($3 == "from") ? $4 : $3
+                    sub(/^(tcp|udp):/, "", src)
+                    sub(/:[0-9]+$/, "", src)
+                    gsub(/[\[\]]/, "", src)
+                    sub(/^::ffff:/, "", src)
+                    if (email != "" && src != "") print email, src
+                }'
+        fi
+        if systemctl is-active xray >/dev/null 2>&1 && [[ -s "$DB_PATH" ]]; then
+            while IFS='|' read -r proto user _rest; do
+                [[ -z "$proto" || -z "$user" ]] && continue
+                email="${proto}_${user}"
+                xray api statsonlineiplist --server=127.0.0.1:10085 -email "$email" 2>/dev/null \
+                    | jq -r --arg e "$email" '(.ips // {}) | keys[] | "\($e) \(.)"' 2>/dev/null || true
+            done < "$DB_PATH"
+        fi
+    } | sort -u | awk '{ c[$1]++ } END { for (e in c) print e, c[e] }'
 }
 
 trim_access_log() {
@@ -410,7 +475,7 @@ cmd_list() {
 }
 
 cmd_list_locked() {
-    local now found=0 proto user _uid exp lip qgb st lu rem
+    local now found=0 proto user _uid exp lip qgb st lu rem purge_at
     now=$(date +%s)
     printf "%-10s %-14s %-12s %s\n" "PROTO" "USER" "STATUS" "KETERANGAN"
     printf -- "-----------------------------------------------------------\n"
@@ -418,12 +483,42 @@ cmd_list_locked() {
         [[ -z "$proto" ]] && continue
         case "${st:-ACTIVE}" in ACTIVE) continue ;; esac
         rem="manual (menunggu unlock)"
-        if [[ "$st" == "LOCKED_IP" && "${lu:-0}" -gt 0 ]]; then rem="auto-buka $(fmt_remaining $((lu - now))) lagi"; fi
+        if [[ "$st" == "LOCKED_IP" && "${lu:-0}" -gt 0 ]]; then
+            rem="auto-buka $(fmt_remaining $((lu - now))) lagi"
+        elif [[ "$st" == "EXPIRED" ]]; then
+            purge_at=$((exp + EXPIRED_PURGE_DAYS * 86400))
+            if [[ "$EXPIRED_PURGE_DAYS" -eq 0 || "$purge_at" -le "$now" ]]; then rem="segera dihapus permanen"
+            else rem="auto-hapus $(fmt_remaining $((purge_at - now))) lagi"; fi
+        fi
         printf "%-10s %-14s %-12s %s\n" "$proto" "${user:0:13}" "$st" "$rem"
         found=1
     done < "$DB_PATH"
     [[ $found -eq 0 ]] && echo "Tidak ada akun yang sedang dikunci."
     return 0
+}
+
+cmd_expired() {
+    local purge="${1:-}" now found=0 proto user _uid exp _l _q st _lu purge_at rem
+    now=$(date +%s)
+    printf "%-10s %-14s %-11s %-18s %s\n" "PROTO" "USER" "STATUS" "EXPIRED AT" "AUTO-HAPUS"
+    printf -- "--------------------------------------------------------------------------\n"
+    while IFS='|' read -r proto user _uid exp _l _q st _lu; do
+        [[ -z "$proto" ]] && continue
+        if [[ "$exp" -le "$now" ]]; then
+            purge_at=$((exp + EXPIRED_PURGE_DAYS * 86400))
+            if [[ "$user" == trial-* || "$EXPIRED_PURGE_DAYS" -eq 0 || "$purge_at" -le "$now" ]]; then rem="segera"
+            else rem="$(fmt_remaining $((purge_at - now))) lagi"; fi
+            printf "%-10s %-14s %-11s %-18s %s\n" "$proto" "${user:0:13}" "${st:-EXPIRED}" "$(date -d "@${exp}" +"%Y-%m-%d %H:%M")" "$rem"
+            found=1
+        fi
+    done < "$DB_PATH"
+    [[ $found -eq 0 ]] && { echo "Tidak ada akun Xray expired."; return; }
+    if [[ "$purge" == "purge" ]]; then
+        while IFS='|' read -r proto user _uid exp _rest; do
+            [[ -z "$proto" ]] && continue
+            [[ "$exp" -le "$now" ]] && cmd_del "$proto" "$user"
+        done < <(cat "$DB_PATH")
+    fi
 }
 
 cmd_protos() { awk -F'|' -v u="$1" '$2==u {print $1}' "$DB_PATH"; }
@@ -444,16 +539,25 @@ cmd_details() {
 
 cmd_cleanup() {
     [[ ! -s "$DB_PATH" ]] && return 0
-    local now tmp_db changed=0 proto user uid exp lip qgb st lu
-    now=$(date +%s); tmp_db=$(mktemp)
+    local now purge_secs tmp_db changed=0 proto user uid exp lip qgb st lu
+    now=$(date +%s); purge_secs=$((EXPIRED_PURGE_DAYS * 86400)); tmp_db=$(mktemp)
     while IFS='|' read -r proto user uid exp lip qgb st lu; do
         [[ -z "$proto" ]] && continue
+        st=${st:-ACTIVE}; lu=${lu:-0}
         if [[ "$exp" -le "$now" ]]; then
-            if remove_from_config "$proto" "$uid" "$user"; then changed=1; fi
-            rm -f "${USAGE_DIR}/$(ukey "$proto" "$user").bytes"
-            echo "[*] Expired removed: ${proto} ${user}"
+            if [[ "$user" == trial-* || "$EXPIRED_PURGE_DAYS" -eq 0 || $((exp + purge_secs)) -le "$now" ]]; then
+                if remove_from_config "$proto" "$uid" "$user"; then changed=1; fi
+                rm -f "${USAGE_DIR}/$(ukey "$proto" "$user").bytes"
+                echo "XRAY EXPIRED dihapus permanen (tenggang ${EXPIRED_PURGE_DAYS}h): ${proto}_${user}"
+            else
+                if [[ "$st" != "EXPIRED" ]]; then
+                    if remove_from_config "$proto" "$uid" "$user"; then changed=1; fi
+                    echo "XRAY EXPIRED locked (auto-hapus ${EXPIRED_PURGE_DAYS} hari lagi): ${proto}_${user}"
+                fi
+                echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|EXPIRED|0" >> "$tmp_db"
+            fi
         else
-            echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|${st:-ACTIVE}|${lu:-0}" >> "$tmp_db"
+            echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|${st}|${lu}" >> "$tmp_db"
         fi
     done < "$DB_PATH"
     if [[ -f "$tmp_db" ]]; then cat "$tmp_db" > "$DB_PATH"; else : > "$DB_PATH"; fi
@@ -461,7 +565,18 @@ cmd_cleanup() {
     [[ $changed -eq 1 ]] && restart_xray || true
 }
 
+cmd_debug() {
+    echo "== xray user"; echo "$(xray_service_ug)"
+    echo "== config log"; jq -c '.log' "$CONFIG_PATH" 2>&1 || true
+    echo "== config counts"; grep -c '"access"' "$CONFIG_PATH" 2>&1 || true; grep -c '"blocked"' "$CONFIG_PATH" 2>&1 || true; grep -c '"trustedXForwardedFor"' "$CONFIG_PATH" 2>&1 || true
+    echo "== access log"; ls -ld "$(dirname "$XRAY_ACCESS_LOG")" "$XRAY_ACCESS_LOG" 2>&1 || true; tail -n 4 "$XRAY_ACCESS_LOG" 2>&1 | cut -c1-160 || true
+    echo "== stats (tanpa reset)"; xray api statsquery --server=127.0.0.1:10085 -pattern "user>>>" 2>&1 | head -c 700 || true; echo
+    echo "== login-counts"; cmd_login_counts
+    echo "== usage files"; ls -l "$USAGE_DIR" 2>&1 | grep xray_ | head -8 || true
+}
+
 case "${1:-}" in
+    debug)      cmd_debug ;;
     add)        [[ $# -lt 5 || $# -gt 7 ]] && { echo "Usage: xray-mgr add <proto> <user> <val> <d|m> [limit_ip] [quota_gb]"; exit 1; }
                 cmd_add "$2" "$3" "$4" "$5" "${6:-0}" "${7:-0}" ;;
     del)        [[ $# -ne 3 ]] && { echo "Usage: xray-mgr del <proto> <user>"; exit 1; }; cmd_del "$2" "$3" ;;
@@ -475,6 +590,7 @@ case "${1:-}" in
     check-users) cmd_check_users ;;
     list)       cmd_list "${2:-}" ;;
     list-locked) cmd_list_locked ;;
+    expired)    cmd_expired "${2:-}" ;;
     protos)     cmd_protos "$2" ;;
     details)    [[ $# -ne 3 ]] && { echo "Usage: xray-mgr details <proto> <user>"; exit 1; }; cmd_details "$2" "$3" ;;
     cleanup)    cmd_cleanup ;;

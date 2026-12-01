@@ -86,6 +86,11 @@ cmd_ensure_openvpn() {
     if ! grep -q '^management ' "$f"; then
         echo "management ${OVPN_SOCK} unix" >> "$f"; changed=1
     fi
+    if [[ $changed -eq 0 ]] && systemctl is-active openvpn@server >/dev/null 2>&1; then
+        if [[ ! -S "$OVPN_SOCK" ]] || { [[ -f "$OVPN_STATUS" ]] && ! grep -q '^HEADER,CLIENT_LIST' "$OVPN_STATUS" 2>/dev/null; }; then
+            changed=1
+        fi
+    fi
     if [[ $changed -eq 1 ]]; then
         systemctl restart openvpn@server >/dev/null 2>&1 || true
         echo "[+] OpenVPN dikonfigurasi ulang (status-version 2 + management socket)."
@@ -95,16 +100,32 @@ cmd_ensure_openvpn() {
 }
 
 # ---------------------------------------------------------------- IPTABLES
-flush_ssh_counters() {
-    command -v iptables >/dev/null 2>&1 || return 0
-    iptables -L TUNNEL_QUOTA -n >/dev/null 2>&1 || return 0
-    local u bytes prev
-    while read -r u bytes; do
-        [[ -z "$u" || -z "$bytes" || "$bytes" -eq 0 ]] && continue
-        prev=$(get_bytes "ssh_${u}")
-        echo $((prev + bytes)) > "${USAGE_DIR}/ssh_${u}.bytes"
-    done < <(iptables -L TUNNEL_QUOTA -vnx -Z 2>/dev/null | awk '/\/\* quota:/ { b=$2; for(i=1;i<=NF;i++) if($i ~ /^quota:/){ u=$i; sub(/^quota:/,"",u); print u, b } }')
+# Pemakaian SSH = bytes_acked + bytes_received socket sesi sshd (dua arah, semua jalur: 22/109/143/442/WS/SSL).
+# Dihitung per-selisih (delta) tiap dipanggil; state di ssh.state.
+cmd_ssh_account() {
+    command -v ss >/dev/null 2>&1 || return 0
+    local state="${USAGE_DIR}/ssh.state" name peer cur key prev delta
+    declare -A OLD=() NEW=() VALID=()
+    local u
+    while IFS='|' read -r u _rest; do [[ -n "$u" ]] && VALID["$u"]=1; done < "$DB_PATH"
+    if [[ -f "$state" ]]; then
+        while read -r key prev; do [[ -n "$key" ]] && OLD["$key"]="$prev"; done < "$state"
+    fi
+    while read -r name peer cur; do
+        [[ -n "$name" && -n "${VALID[$name]:-}" && "$cur" =~ ^[0-9]+$ ]] || continue
+        key="${name}|${peer}"
+        delta=$((cur - ${OLD[$key]:-0}))
+        [[ $delta -lt 0 ]] && delta=$cur
+        NEW["$key"]="$cur"
+        if [[ $delta -gt 0 ]]; then
+            echo $(( $(get_bytes "ssh_${name}") + delta )) > "${USAGE_DIR}/ssh_${name}.bytes"
+        fi
+    done < <(ss_scan)
+    : > "${state}.tmp"
+    for key in "${!NEW[@]}"; do echo "$key ${NEW[$key]}" >> "${state}.tmp"; done
+    mv "${state}.tmp" "$state"
 }
+flush_ssh_counters() { cmd_ssh_account; }
 
 sync_vpn_block() {
     iptables -N TUNNEL_VPNBLOCK 2>/dev/null || true
@@ -126,23 +147,24 @@ sync_vpn_block() {
     done < "$OVPN_STATUS"
 }
 
-# Hitung kuota (TUNNEL_QUOTA) & blokir internet akun yang kuotanya habis (TUNNEL_BLOCK).
+# Hitung kuota (cmd_ssh_account) & blokir internet akun yang kuotanya habis (TUNNEL_BLOCK).
 # Koneksi SSH-nya (sport 22/109/143/442) dibiarkan hidup, semua trafik lain milik UID di-DROP => timeout.
 cmd_sync_iptables() {
+    cmd_ssh_account
     command -v iptables >/dev/null 2>&1 || return 0
     local user _p exp lip qgb st _lu uid
-    iptables -N TUNNEL_QUOTA 2>/dev/null || true
     iptables -N TUNNEL_BLOCK 2>/dev/null || true
-    iptables -C OUTPUT -j TUNNEL_QUOTA 2>/dev/null || iptables -I OUTPUT 1 -j TUNNEL_QUOTA
     iptables -C OUTPUT -j TUNNEL_BLOCK 2>/dev/null || iptables -I OUTPUT 1 -j TUNNEL_BLOCK
-    flush_ssh_counters
-    iptables -F TUNNEL_QUOTA
+    # Counting iptables versi lama dimatikan (diganti cmd_ssh_account) agar tidak terhitung dobel
+    if iptables -L TUNNEL_QUOTA -n >/dev/null 2>&1; then
+        iptables -D OUTPUT -j TUNNEL_QUOTA 2>/dev/null || true
+        iptables -F TUNNEL_QUOTA
+    fi
     iptables -F TUNNEL_BLOCK
     while IFS='|' read -r user _p exp lip qgb st _lu; do
         [[ -z "$user" || "${st:-ACTIVE}" != "ACTIVE" ]] && continue
         uid=$(id -u "$user" 2>/dev/null || true)
         [[ -z "$uid" ]] && continue
-        iptables -A TUNNEL_QUOTA -m owner --uid-owner "$uid" -m comment --comment "quota:${user}"
         if quota_is_full "$(get_bytes "ssh_${user}")" "${qgb:-0}"; then
             iptables -A TUNNEL_BLOCK -m owner --uid-owner "$uid" -p tcp -m multiport --sports "$SSH_PORT_LIST" -j RETURN
             iptables -A TUNNEL_BLOCK -m owner --uid-owner "$uid" -j DROP
@@ -152,18 +174,55 @@ cmd_sync_iptables() {
 }
 
 # ---------------------------------------------------------------- LOGIN COUNT
+# "user peer bytes" per socket sesi SSH (user dibaca dari UID proses / judul proses sshd/sshd-session)
+ss_scan() {
+    command -v ss >/dev/null 2>&1 || return 0
+    local peer users cur pids pid line puser pargs cand name
+    while read -r peer users cur; do
+        [[ -n "$peer" && -n "$users" ]] || continue
+        name=""
+        pids=$(grep -o 'pid=[0-9]*' <<< "$users" 2>/dev/null | cut -d= -f2 || true)
+        for pid in $pids; do
+            line=$(ps -o user=,args= -p "$pid" 2>/dev/null || true)
+            [[ -n "$line" ]] || continue
+            read -r puser pargs <<< "$line"
+            case "${puser:-}" in
+                ""|root|sshd|_sshd|nobody) ;;
+                *) name="$puser"; break ;;
+            esac
+            cand=$(sed -nE 's/^sshd(-session)?: ([^@[:space:]]+)([@[:space:]]|$).*/\2/p' <<< "${pargs:-}" || true)
+            case "$cand" in
+                ""|unknown|\[*|/*) ;;
+                *) name="$cand"; break ;;
+            esac
+        done
+        if [[ -n "$name" ]]; then
+            echo "$name $peer ${cur:-0}"
+        fi
+    done < <(ss -Htinp state established $SSH_PORT_FILTER 2>/dev/null | awk '
+        /^[ \t]/ {
+            a = 0; r = 0
+            if (match($0, /bytes_acked:[0-9]+/))    a = substr($0, RSTART + 12, RLENGTH - 12) + 0
+            if (match($0, /bytes_received:[0-9]+/)) r = substr($0, RSTART + 15, RLENGTH - 15) + 0
+            if (peer != "" && users != "") printf "%s %s %.0f\n", peer, users, a + r
+            peer = ""; users = ""; next
+        }
+        {
+            peer = ($1 ~ /^[0-9]+$/) ? $4 : $5
+            users = ""
+            if (match($0, /users:\([^ \t]+\)/)) users = substr($0, RSTART, RLENGTH)
+        }')
+    return 0
+}
+
 # "user key" per sesi SSH aktif. Peer loopback (ssh-ws / SSH-SSL) dihitung per koneksi.
 ssh_sessions() {
-    command -v ss >/dev/null 2>&1 || return 0
-    ss -Htnp state established "$SSH_PORT_FILTER" 2>/dev/null | while read -r _rq _sq _loc peer procs; do
-        local ip port pid name key
+    local name peer cur ip port key
+    while read -r name peer cur; do
         ip="${peer%:*}"; port="${peer##*:}"; ip="${ip#[}"; ip="${ip%]}"
         case "$ip" in 127.*|::1|::ffff:127.*) key="ws-${port}" ;; *) key="${ip#::ffff:}" ;; esac
-        for pid in $(grep -o 'pid=[0-9]*' <<< "$procs" | cut -d= -f2); do
-            name=$(ps -o args= -p "$pid" 2>/dev/null | sed -nE 's/^sshd: ([^@ ]+)(@| \[).*/\1/p')
-            [[ -n "$name" ]] && echo "$name $key"
-        done
-    done | sort -u
+        echo "$name $key"
+    done < <(ss_scan) | sort -u
 }
 
 ovpn_sessions() {
@@ -245,7 +304,7 @@ cmd_list() {
 }
 
 cmd_list_locked() {
-    local now found=0 user _p exp lip qgb st lu rem
+    local now found=0 user _p exp lip qgb st lu rem purge_at
     now=$(date +%s)
     printf "%-16s %-14s %s\n" "USER" "STATUS" "KETERANGAN"
     printf -- "-----------------------------------------------------\n"
@@ -253,7 +312,13 @@ cmd_list_locked() {
         [[ -z "$user" ]] && continue
         case "${st:-ACTIVE}" in ACTIVE) continue ;; esac
         rem="manual (menunggu unlock)"
-        if [[ "$st" == "LOCKED_IP" && "${lu:-0}" -gt 0 ]]; then rem="auto-buka ${lu:+$(fmt_remaining $((lu - now)))} lagi"; fi
+        if [[ "$st" == "LOCKED_IP" && "${lu:-0}" -gt 0 ]]; then
+            rem="auto-buka $(fmt_remaining $((lu - now))) lagi"
+        elif [[ "$st" == "EXPIRED" ]]; then
+            purge_at=$((exp + EXPIRED_PURGE_DAYS * 86400))
+            if [[ "$EXPIRED_PURGE_DAYS" -eq 0 || "$purge_at" -le "$now" ]]; then rem="segera dihapus permanen"
+            else rem="auto-hapus $(fmt_remaining $((purge_at - now))) lagi"; fi
+        fi
         printf "%-16s %-14s %s\n" "${user:0:15}" "$st" "$rem"
         found=1
     done < "$DB_PATH"
@@ -262,14 +327,17 @@ cmd_list_locked() {
 }
 
 cmd_expired() {
-    local purge="${1:-}" now found=0 user _p exp st
+    local purge="${1:-}" now found=0 user _p exp st purge_at rem
     now=$(date +%s)
-    printf "%-16s %-13s %s\n" "USER" "STATUS" "EXPIRED AT"
-    printf -- "-----------------------------------------------------\n"
+    printf "%-16s %-11s %-18s %s\n" "USER" "STATUS" "EXPIRED AT" "AUTO-HAPUS"
+    printf -- "---------------------------------------------------------------------\n"
     while IFS='|' read -r user _p exp _l _q st _lu; do
         [[ -z "$user" ]] && continue
         if [[ "$exp" -le "$now" ]]; then
-            printf "%-16s %-13s %s\n" "$user" "${st:-EXPIRED}" "$(date -d "@${exp}" +"%Y-%m-%d %H:%M")"
+            purge_at=$((exp + EXPIRED_PURGE_DAYS * 86400))
+            if [[ "$user" == trial-* || "$EXPIRED_PURGE_DAYS" -eq 0 || "$purge_at" -le "$now" ]]; then rem="segera"
+            else rem="$(fmt_remaining $((purge_at - now))) lagi"; fi
+            printf "%-16s %-11s %-18s %s\n" "$user" "${st:-EXPIRED}" "$(date -d "@${exp}" +"%Y-%m-%d %H:%M")" "$rem"
             found=1
         fi
     done < "$DB_PATH"
@@ -400,7 +468,20 @@ cmd_edit_quota() {
     echo "[+] Limit kuota '${user}': ${cur}GB => $([[ "$new" -eq 0 ]] && echo Unlimited || echo "${new}GB") (pemakaian: $(fmt_used "$(get_bytes "ssh_${user}")"))."
 }
 
+cmd_debug() {
+    echo "== cron guard";  cat /etc/cron.d/tunnel-limit-guard 2>&1 | head -3
+    echo "== log guard";   tail -n 5 /var/log/tunnel-limit.log 2>&1
+    echo "== iptables TUNNEL_BLOCK"; iptables -L TUNNEL_BLOCK -vnx 2>&1 | head -8
+    echo "== ss sshd";     ss -Htinp state established $SSH_PORT_FILTER 2>&1 | head -6
+    echo "== ss_scan (user peer bytes)"; ss_scan | head
+    echo "== sesi terdeteksi (user key)"; ssh_sessions | head
+    echo "== login-counts"; cmd_login_counts
+    echo "== openvpn status"; grep -c '^CLIENT_LIST' "$OVPN_STATUS" 2>&1 || true; grep -m1 -n 'status-version' /etc/openvpn/server.conf 2>&1 || true
+    echo "== usage files"; ls -l "$USAGE_DIR" 2>&1 | head -8
+}
+
 case "${1:-}" in
+    debug)      cmd_debug ;;
     add)        [[ $# -lt 5 || $# -gt 7 ]] && { echo "Usage: ssh-mgr add <user> <pass> <val> <d|m> [limit_ip] [quota_gb]"; exit 1; }
                 cmd_add "$2" "$3" "$4" "$5" "${6:-0}" "${7:-0}" ;;
     del)        [[ $# -ne 2 ]] && { echo "Usage: ssh-mgr del <user>"; exit 1; }; cmd_del "$2" ;;

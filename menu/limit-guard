@@ -4,7 +4,9 @@
 #  - Limit IP  : akun yang melebihi batas di-kick lalu di-lock LOCK_HOURS jam
 #                (otomatis dibuka lagi setelah waktunya habis)
 #  - Kuota     : akun TIDAK di-lock; internetnya diblokir (tetap konek, timeout)
-#  - Expired   : akun SSH di-lock, akun Xray dihapus
+#  - Expired   : saat exp akun SSH & Xray di-lock (masih bisa renew),
+#                lalu dihapus permanen setelah EXPIRED_PURGE_DAYS hari
+#                (trial-* langsung dihapus saat exp)
 # =====================================================================
 set -uo pipefail
 # shellcheck disable=SC1090
@@ -24,6 +26,7 @@ log_event() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FI
 NOW=$(date +%s)
 LOCK_SECS=$((LOCK_HOURS * 3600))
 LOCK_UNTIL=$((NOW + LOCK_SECS))
+PURGE_SECS=$((EXPIRED_PURGE_DAYS * 86400))
 
 # ============================ SSH / WS / OPENVPN ============================
 "$SSHM" ovpn-account >/dev/null 2>&1 || true
@@ -43,9 +46,14 @@ while IFS='|' read -r user _p exp lip qgb st lu; do
         st="ACTIVE"
     fi
 
-    if [[ "$exp" -le "$NOW" && "$st" != "EXPIRED" && "$st" != "LOCKED" ]]; then
-        "$SSHM" lock "$user" "EXPIRED" >/dev/null 2>&1 || true
-        log_event "SSH EXPIRED locked: $user"
+    if [[ "$exp" -le "$NOW" ]]; then
+        if [[ "$user" == trial-* || "$EXPIRED_PURGE_DAYS" -eq 0 || $((exp + PURGE_SECS)) -le "$NOW" ]]; then
+            "$SSHM" del "$user" >/dev/null 2>&1 || true
+            log_event "SSH EXPIRED dihapus permanen (tenggang ${EXPIRED_PURGE_DAYS}h): $user"
+        elif [[ "$st" != "EXPIRED" && "$st" != "LOCKED" ]]; then
+            "$SSHM" lock "$user" "EXPIRED" >/dev/null 2>&1 || true
+            log_event "SSH EXPIRED locked (auto-hapus ${EXPIRED_PURGE_DAYS} hari lagi): $user"
+        fi
         continue
     fi
 
@@ -80,8 +88,11 @@ if command -v xray >/dev/null 2>&1 && systemctl is-active xray >/dev/null 2>&1; 
     export XRAY_NO_RESTART=1
     rm -f "$DIRTY_FLAG"
 
+    "$XRAYM" ensure-config >/dev/null 2>&1 || true   # self-heal: access log + outbound blocked
     "$XRAYM" accounting >/dev/null 2>&1 || true
-    "$XRAYM" cleanup >/dev/null 2>&1 || true
+    while IFS= read -r cl_line; do
+        [[ -n "$cl_line" ]] && log_event "$cl_line"
+    done < <("$XRAYM" cleanup 2>/dev/null || true)
 
     declare -A XC=()
     while read -r e c; do [[ -n "$e" ]] && XC["$e"]="$c"; done < <("$XRAYM" login-counts 2>/dev/null)
@@ -131,5 +142,6 @@ if command -v xray >/dev/null 2>&1 && systemctl is-active xray >/dev/null 2>&1; 
         rm -f "$DIRTY_FLAG"
         systemctl reset-failed xray >/dev/null 2>&1 || true
         systemctl restart xray >/dev/null 2>&1 || true
+        date +%s > "${USAGE_DIR}/xray_reset.ts" 2>/dev/null || true
     fi
 fi

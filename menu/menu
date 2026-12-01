@@ -19,11 +19,13 @@ LIMIT_IP_ENABLED=1
 LIMIT_QUOTA_ENABLED=1
 AUTO_KILL_LOCK=1
 LOCK_HOURS=3
+EXPIRED_PURGE_DAYS=5
 ISP_CACHE=""
 EOF
 fi
 source "$CONF_FILE"
 LOCK_HOURS="${LOCK_HOURS:-3}"
+EXPIRED_PURGE_DAYS="${EXPIRED_PURGE_DAYS:-5}"
 
 MY_IP=$(curl -s4 --max-time 3 icanhazip.com 2>/dev/null || ip -4 addr show scope global | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
 DEF_IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1)
@@ -63,6 +65,7 @@ LIMIT_IP_ENABLED=${LIMIT_IP_ENABLED}
 LIMIT_QUOTA_ENABLED=${LIMIT_QUOTA_ENABLED}
 AUTO_KILL_LOCK=${AUTO_KILL_LOCK}
 LOCK_HOURS=${LOCK_HOURS}
+EXPIRED_PURGE_DAYS=${EXPIRED_PURGE_DAYS}
 ISP_CACHE="${ISP_CACHE}"
 EOF
 }
@@ -185,6 +188,7 @@ show_main_menu() {
     printf "${TH}(3)${NC}  ${WH}%-24s${NC} ${TH}(8)${NC}  ${WH}%-24s${NC}\n" "CHANGE DOMAIN" "RESTART SERVICE"
     printf "${TH}(4)${NC}  ${WH}%-24s${NC} ${TH}(9)${NC}  ${WH}%-24s${NC}\n" "CHANGE WARNA" "BACKUP & RESTORE"
     printf "${TH}(5)${NC}  ${WH}%-24s${NC} ${TH}(10)${NC} ${WH}%-24s${NC}\n" "WIREGUARD" "BANNER & CLIENT"
+    printf "${TH}(11)${NC} ${WH}%-24s${NC} ${WH}v%s${NC}\n" "UPDATE SCRIPT" "$(cat /etc/tunnel/versi 2>/dev/null || echo 1.0.0)"
     print_sgl
     printf "     ${RD}[ REBOOT SYSTEM (r) ]${NC}              ${WH}[ EXIT (x) ]${NC}\n"
     print_dbl
@@ -199,15 +203,35 @@ show_main_menu() {
 # =====================================================================
 badge() { [[ "$1" -eq 1 ]] && echo -e "${GR}ON ${NC}" || echo -e "${RD}OFF${NC}"; }
 
+autolock_badge() {
+    if [[ "$AUTO_KILL_LOCK" -eq 1 ]]; then
+        echo -e "${GR}ON ${LOCK_HOURS}jam${NC}"
+    else
+        echo -e "${YL}OFF/Kick${NC}"
+    fi
+}
+
+autolock_cell() {
+    local plain pad
+    if [[ "$AUTO_KILL_LOCK" -eq 1 ]]; then
+        plain="Auto Lock [ON ${LOCK_HOURS}jam]"
+    else
+        plain="Auto Lock [OFF/Kick]"
+    fi
+    pad=$(( 23 - ${#plain} )); [[ $pad -lt 1 ]] && pad=1
+    printf "%bAuto Lock [%b]%*s%b" "$WH" "$(autolock_badge)" "$pad" "" "$NC"
+}
+
 menu_autolock() {
     clear
     print_dbl
     print_center "[ AUTO LOCK LIMIT IP ]" "$TH"
     print_dbl
-    echo -e "  Status      : $(badge "$AUTO_KILL_LOCK")"
+    echo -e "  Status      : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (Kick + Lock ${LOCK_HOURS} jam)${NC}" || echo -e "${YL}OFF (Kick / putus koneksi saja)${NC}")"
     echo -e "  Lama lock   : ${TH}${LOCK_HOURS} jam${NC}"
-    echo "  Akun yang melebihi Limit IP di-lock selama itu,"
-    echo "  lalu dibuka otomatis. (OFF = hanya di-kick)"
+    echo "  * Limit IP tetap PER-AKUN (diatur saat create / Change Limit IP)."
+    echo "  * ON  : akun lewat batas IP di-kick & di-lock ${LOCK_HOURS} jam (auto buka)."
+    echo "  * OFF : akun lewat batas IP hanya di-kick tanpa di-lock."
     print_sgl
     echo "  [1] Aktif/Nonaktifkan Auto Lock"
     echo "  [2] Ubah lama lock (jam)"
@@ -276,7 +300,7 @@ menu_ssh() {
         printf "${TH}(8)${NC}  ${WH}%-23s${NC} ${TH}(12)${NC} ${WH}%-23s${NC}\n" "Lock Account" "Change Limit Kuota"
         printf "${TH}(9)${NC}  ${WH}%-23s${NC} ${TH}(13)${NC} ${WH}Limit IP    [%b]${NC}\n" "Unlock Account" "$(badge "$LIMIT_IP_ENABLED")"
         printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Limit Kuota [%b]${NC}\n" "Change Limit IP" "$(badge "$LIMIT_QUOTA_ENABLED")"
-        printf "${TH}(11)${NC} ${WH}Auto Lock [%b %sJ]${NC}  ${TH}(15)${NC} ${WH}%-23s${NC}\n" "$(badge "$AUTO_KILL_LOCK")" "$LOCK_HOURS" "Account Details"
+        printf "${TH}(11)${NC} %b ${TH}(15)${NC} ${WH}%-23s${NC}\n" "$(autolock_cell)" "Account Details"
         echo ""
         printf "   ${TH}(16)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
         print_dbl
@@ -292,7 +316,7 @@ menu_ssh() {
                 clear
                 print_center "[ CREATE SSH / WS / SSL / OPENVPN ]" "$TH"
                 print_sgl
-                echo -e "${YL}Info: lewat Limit IP => akun di-lock ${LOCK_HOURS} jam (Auto Lock $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo ON || echo OFF)).${NC}"
+                echo -e "${YL}Info: lewat Limit IP akun => $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo "di-lock ${LOCK_HOURS} jam (auto buka)" || echo "koneksi di-kick (Auto Lock OFF)").${NC}"
                 echo -e "${YL}      Kuota habis => akun tetap konek tapi internet diblokir.${NC}"
                 read -rp "Username               : " U
                 read -rp "Password               : " P
@@ -428,7 +452,7 @@ menu_xray() {
         echo ""
         printf "${TH}(8)${NC}  ${WH}%-23s${NC} ${TH}(12)${NC} ${WH}Limit IP    [%b]${NC}\n" "Lock Account" "$(badge "$LIMIT_IP_ENABLED")"
         printf "${TH}(9)${NC}  ${WH}%-23s${NC} ${TH}(13)${NC} ${WH}Limit Kuota [%b]${NC}\n" "Unlock Account" "$(badge "$LIMIT_QUOTA_ENABLED")"
-        printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Auto Lock [%b %sJ]${NC}\n" "Change Limit IP" "$(badge "$AUTO_KILL_LOCK")" "$LOCK_HOURS"
+        printf "${TH}(10)${NC} ${WH}%-23s${NC} ${TH}(14)${NC} ${WH}Auto Lock [%b]${NC}\n" "Change Limit IP" "$(autolock_badge)"
         printf "${TH}(11)${NC} ${WH}%-23s${NC}\n" "Change Limit Kuota"
         echo ""
         printf "   ${TH}(15)${NC} ${WH}%-23s${NC} ${RD}(x)${NC} ${WH}%-20s${NC}\n" "Back to Main Menu" "Exit"
@@ -450,7 +474,7 @@ menu_xray() {
                 clear
                 print_center "[ CREATE XRAY ACCOUNT ]" "$TH"
                 print_sgl
-                echo -e "${YL}Info: lewat Limit IP => akun di-lock ${LOCK_HOURS} jam (Auto Lock $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo ON || echo OFF)).${NC}"
+                echo -e "${YL}Info: lewat Limit IP akun => $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo "di-lock ${LOCK_HOURS} jam (auto buka)" || echo "koneksi di-kick (Auto Lock OFF)").${NC}"
                 echo -e "${YL}      Kuota habis => akun tetap konek tapi internet diblokir.${NC}"
                 ask_proto || { pause_enter; continue; }
                 read -rp "Username                 : " XUSER
@@ -707,12 +731,17 @@ menu_limit_monitor() {
     print_dbl
     print_center "[ LIMIT IP & KUOTA MONITOR ]" "$TH"
     print_dbl
-    echo -e "  Limit IP    : $([[ "$LIMIT_IP_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
-    echo -e "  Limit Kuota : $([[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
-    echo -e "  Auto Lock   : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (lock ${LOCK_HOURS} jam)${NC}" || echo -e "${YL}OFF (Kick only)${NC}")"
+    echo -e "  Limit IP       : $([[ "$LIMIT_IP_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+    echo -e "  Limit Kuota    : $([[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+    echo -e "  Auto Lock      : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (lock ${LOCK_HOURS} jam)${NC}" || echo -e "${YL}OFF (Kick only)${NC}")"
+    echo -e "  Auto Hapus Exp : $([[ "${EXPIRED_PURGE_DAYS:-5}" -eq 0 ]] && echo -e "${YL}Langsung hapus saat exp${NC}" || echo -e "${TH}${EXPIRED_PURGE_DAYS} hari setelah exp (SSH & Xray)${NC}")"
     print_sgl
-    echo "  [ Jalankan pengecekan manual sekarang? ]"
-    read -rp "  [1] Jalankan limit-guard  [2] Lihat log pelanggaran  [0] Kembali : " LOPT
+    echo "  [1] Jalankan limit-guard sekarang"
+    echo "  [2] Lihat log pelanggaran"
+    echo "  [3] Ubah masa tenggang hapus expired (hari)"
+    echo "  [4] Lihat / hapus akun Xray expired"
+    echo "  [0] Kembali"
+    read -rp "  Pilih [0-4] : " LOPT
     case "$LOPT" in
         1)
             /usr/local/bin/limit-guard
@@ -723,6 +752,24 @@ menu_limit_monitor() {
             clear
             echo "=== LOG LIMIT (/var/log/tunnel-limit.log) ==="
             tail -n 30 /var/log/tunnel-limit.log 2>/dev/null || echo "Belum ada log."
+            pause_enter
+            ;;
+        3)
+            read -rp "  Masa tenggang setelah exp (hari, mis. 3/5/7, 0=langsung hapus): " PD
+            if [[ "$PD" =~ ^[0-9]+$ ]]; then
+                EXPIRED_PURGE_DAYS="$PD"; save_conf
+                echo -e "${GR}[+] Masa tenggang hapus expired diubah ke ${PD} hari.${NC}"
+            else
+                echo -e "${RD}[-] Harus angka >= 0.${NC}"
+            fi
+            pause_enter
+            ;;
+        4)
+            clear
+            /usr/local/bin/xray-mgr expired
+            echo ""
+            read -rp "Hapus semua akun Xray expired sekarang? [y/N]: " PRG
+            [[ "$PRG" =~ ^[Yy]$ ]] && /usr/local/bin/xray-mgr expired purge
             pause_enter
             ;;
         *) return ;;
@@ -803,12 +850,39 @@ menu_banner_client() {
     esac
 }
 
+menu_update() {
+    local REPO="https://github.com/WibuKarbit999/tun.git" TMP="/tmp/tun-update" LOCAL REMOTE
+    clear
+    print_center "[ UPDATE SCRIPT ]" "$TH"
+    print_sgl
+    rm -rf "$TMP"
+    echo "Mengambil versi terbaru dari GitHub..."
+    if ! git clone --depth 1 "$REPO" "$TMP" >/dev/null 2>&1; then
+        echo -e "${RD}[-] Gagal mengambil repo (cek koneksi/GitHub).${NC}"; pause_enter; return
+    fi
+    LOCAL=$(cat /etc/tunnel/versi 2>/dev/null || echo "1.0.0")
+    REMOTE=$(cat "$TMP/versi" 2>/dev/null || echo "?")
+    echo -e "  Versi terpasang : ${YL}${LOCAL}${NC}"
+    echo -e "  Versi GitHub    : ${GR}${REMOTE}${NC}"
+    echo "  Akun, config, dan domain TIDAK diubah."
+    print_sgl
+    read -rp "Lanjut update? [y/N]: " UP
+    if [[ "$UP" =~ ^[Yy]$ ]]; then
+        bash "$TMP/update.sh"
+        rm -rf "$TMP"
+        echo -e "${GR}[+] Selesai. Menu dimuat ulang...${NC}"
+        sleep 2
+        exec /usr/bin/menu
+    fi
+    rm -rf "$TMP"
+}
+
 # =====================================================================
 # MAIN LOOP
 # =====================================================================
 while true; do
     show_main_menu
-    read -rp "Select From option [1-10, r, or x] : " OPT
+    read -rp "Select From option [1-11, r, or x] : " OPT
     case "$OPT" in
         1) menu_ssh ;;
         2) menu_xray ;;
@@ -820,6 +894,7 @@ while true; do
         8) menu_restart_all ;;
         9) menu_backup ;;
         10) menu_banner_client ;;
+        11) menu_update ;;
         r|R)
             read -rp "Yakin reboot server sekarang? [y/N]: " RB
             [[ "$RB" =~ ^[Yy]$ ]] && reboot

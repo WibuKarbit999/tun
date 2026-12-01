@@ -6,13 +6,19 @@ bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release
 
 mkdir -p /var/log/xray
 touch /var/log/xray/access.log
-chown -R nobody:"$(id -gn nobody 2>/dev/null || echo nogroup)" /var/log/xray 2>/dev/null || true
+XRAY_U=$(systemctl show -p User --value xray 2>/dev/null || true)
+[[ -z "$XRAY_U" ]] && { id xray >/dev/null 2>&1 && XRAY_U=xray || XRAY_U=nobody; }
+XRAY_G=$(systemctl show -p Group --value xray 2>/dev/null || true)
+[[ -z "$XRAY_G" ]] && XRAY_G=$(id -gn "$XRAY_U" 2>/dev/null || echo nogroup)
+chmod 755 /var/log/xray
+chmod 644 /var/log/xray/access.log
+chown -R "${XRAY_U}:${XRAY_G}" /var/log/xray 2>/dev/null || true
 
 DEFAULT_UUID=$(xray uuid)
 SS_PASS=$(cat /proc/sys/kernel/random/uuid | tr -d '-' | head -c 16)
 cat <<EOF > /usr/local/etc/xray/config.json
 {
-  "log": { "loglevel": "none", "access": "/var/log/xray/access.log" },
+  "log": { "loglevel": "warning", "access": "/var/log/xray/access.log" },
   "stats": {},
   "api": { "tag": "api", "services": ["StatsService", "HandlerService"] },
   "policy": {
@@ -21,18 +27,18 @@ cat <<EOF > /usr/local/etc/xray/config.json
   },
   "routing": { "rules": [{ "type": "field", "inboundTag": ["api"], "outboundTag": "api" }] },
   "inbounds": [
-    { "port": 10086, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/vless" } }, "tag": "vless-ws" },
-    { "port": 10087, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/vmess" } }, "tag": "vmess-ws" },
-    { "port": 10088, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/trojan" } }, "tag": "trojan-ws" },
-    { "port": 10090, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "vless-grpc" } }, "tag": "vless-grpc" },
-    { "port": 10091, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "vmess-grpc" } }, "tag": "vmess-grpc" },
-    { "port": 10092, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "trojan-grpc" } }, "tag": "trojan-grpc" },
-    { "port": 10093, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/vless-hu" } }, "tag": "vless-hu" },
-    { "port": 10094, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/vmess-hu" } }, "tag": "vmess-hu" },
-    { "port": 10095, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/trojan-hu" } }, "tag": "trojan-hu" },
-    { "port": 10096, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vless-xhttp", "mode": "auto" } }, "tag": "vless-xhttp" },
-    { "port": 10097, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vmess-xhttp", "mode": "auto" } }, "tag": "vmess-xhttp" },
-    { "port": 10098, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/trojan-xhttp", "mode": "auto" } }, "tag": "trojan-xhttp" },
+    { "port": 10086, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/vless" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vless-ws" },
+    { "port": 10087, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "level": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/vmess" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vmess-ws" },
+    { "port": 10088, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/trojan" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "trojan-ws" },
+    { "port": 10090, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "vless-grpc" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vless-grpc" },
+    { "port": 10091, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "level": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "vmess-grpc" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vmess-grpc" },
+    { "port": 10092, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "trojan-grpc" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "trojan-grpc" },
+    { "port": 10093, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/vless-hu" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vless-hu" },
+    { "port": 10094, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "level": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/vmess-hu" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vmess-hu" },
+    { "port": 10095, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "httpupgrade", "httpupgradeSettings": { "path": "/trojan-hu" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "trojan-hu" },
+    { "port": 10096, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vless-xhttp", "mode": "auto" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vless-xhttp" },
+    { "port": 10097, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "level": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vmess-xhttp", "mode": "auto" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vmess-xhttp" },
+    { "port": 10098, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/trojan-xhttp", "mode": "auto" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "trojan-xhttp" },
     { "port": 8388, "listen": "0.0.0.0", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305" }], "network": "tcp,udp" }, "tag": "shadowsocks" },
     { "listen": "127.0.0.1", "port": 10085, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" }, "tag": "api" }
   ],
@@ -59,12 +65,14 @@ LIMIT_IP_ENABLED=1
 LIMIT_QUOTA_ENABLED=1
 AUTO_KILL_LOCK=1
 LOCK_HOURS=3
+EXPIRED_PURGE_DAYS=5
 ISP_CACHE="${ISP_VAL}"
 CONFEOF
 fi
 touch /etc/tunnel/ssh-accounts.db /usr/local/etc/xray/accounts.db
 
 mkdir -p /usr/local/lib
+cp "${REPO_DIR}/versi" /etc/tunnel/versi 2>/dev/null || true
 cp "${REPO_DIR}/menu/tunnel-lib" /usr/local/lib/tunnel-lib
 cp "${REPO_DIR}/menu/ssh-mgr" /usr/local/bin/ssh-mgr
 cp "${REPO_DIR}/menu/xray-mgr" /usr/local/bin/xray-mgr
@@ -77,6 +85,8 @@ chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-gua
 /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
 
 cat <<'CRON' > /etc/cron.d/tunnel-limit-guard
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root flock -n /run/tunnel-guard.lock /usr/local/bin/limit-guard >/dev/null 2>&1
 @reboot root /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1
 CRON

@@ -2,16 +2,19 @@
 # =====================================================================
 # TUNNEL LIB — fungsi bersama untuk menu, ssh-mgr, xray-mgr, limit-guard
 # =====================================================================
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 CONF_FILE="${CONF_FILE:-/etc/tunnel/config.conf}"
 USAGE_DIR="${USAGE_DIR:-/etc/tunnel/usage}"
 GB=1073741824
 
 CLIENT_NAME="wibukarbit"; THEME="blue"
-LIMIT_IP_ENABLED=1; LIMIT_QUOTA_ENABLED=1; AUTO_KILL_LOCK=1; LOCK_HOURS=3
+LIMIT_IP_ENABLED=1; LIMIT_QUOTA_ENABLED=1; AUTO_KILL_LOCK=1; LOCK_HOURS=3; EXPIRED_PURGE_DAYS=5
 # shellcheck disable=SC1090
 [[ -f "$CONF_FILE" ]] && source "$CONF_FILE"
 LOCK_HOURS="${LOCK_HOURS:-3}"
 [[ "$LOCK_HOURS" =~ ^[0-9]+$ && "$LOCK_HOURS" -gt 0 ]] || LOCK_HOURS=3
+EXPIRED_PURGE_DAYS="${EXPIRED_PURGE_DAYS:-5}"
+[[ "$EXPIRED_PURGE_DAYS" =~ ^[0-9]+$ ]] || EXPIRED_PURGE_DAYS=5
 
 WH='\033[1;37m'; GR='\033[0;32m'; RD='\033[0;31m'; YL='\033[0;33m'; NC='\033[0m'
 case "${THEME:-blue}" in
@@ -45,11 +48,11 @@ quota_is_full() {
 }
 
 fmt_used() {
-    awk -v b="${1:-0}" 'BEGIN{ if (b>=1073741824) printf "%.2fGB", b/1073741824; else printf "%.0fMB", b/1048576 }'
+    awk -v b="${1:-0}" 'BEGIN{ if (b>=1073741824) printf "%.2fGB", b/1073741824; else if (b>=1048576) printf "%.1fMB", b/1048576; else printf "%.0fKB", b/1024 }'
 }
 
-fmt_remaining() {  # detik -> "2j 15m"
-    awk -v s="${1:-0}" 'BEGIN{ if(s<0)s=0; printf "%dj %dm", int(s/3600), int((s%3600)/60) }'
+fmt_remaining() {  # detik -> "2j 15m" atau "3h 2j"
+    awk -v s="${1:-0}" 'BEGIN{ if(s<0)s=0; if(s>=86400) printf "%dh %dj", int(s/86400), int((s%86400)/3600); else printf "%dj %dm", int(s/3600), int((s%3600)/60) }'
 }
 
 # render_users_table "<JUDUL>"  <- stdin: user|used_bytes|quota_gb|limit_ip|login_ip|status
