@@ -95,68 +95,9 @@ echo -e "  IP Server : ${YELLOW}${MY_IP}${NC}"
 echo -e "  Versi     : ${YELLOW}$(cat "${REPO_DIR}/versi" 2>/dev/null || echo 1.0.0)${NC}"
 echo ""
 
-# ---------------------------------------------------------------------
-# Tampilan instalasi step-by-step. Output mentah tiap step disimpan ke log;
-# VERBOSE=1 untuk menampilkan output mentah langsung di layar.
-# ---------------------------------------------------------------------
-BOLD='\033[1m'; DIM='\033[2m'
 TOTAL_STEPS=8
-STEP_NO=0
-BAR_HEAVY="$(printf '━%.0s' $(seq 1 52))"
-BAR_THIN="$(printf '─%.0s' $(seq 1 52))"
-
-run_step() {
-    local title="$1" script="$2" fatal="${3:-1}"
-    local slog rc=0 start=$SECONDS dur pid i=0
-    local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
-    STEP_NO=$((STEP_NO + 1))
-    slog="/tmp/tunnel-step-${STEP_NO}.log"
-
-    echo ""
-    echo -e "${CYAN}┌$(printf '─%.0s' $(seq 1 50))┐${NC}"
-    printf "${CYAN}│${NC} ${BOLD}%-48.48s${NC} ${CYAN}│${NC}\n" "STEP ${STEP_NO}/${TOTAL_STEPS}  ${title}"
-    echo -e "${CYAN}└$(printf '─%.0s' $(seq 1 50))┘${NC}"
-
-    if [[ "${VERBOSE:-0}" == "1" ]]; then
-        bash "$script" 2>&1 | tee "$slog" || true
-        rc=${PIPESTATUS[0]}
-    else
-        bash "$script" >"$slog" 2>&1 &
-        pid=$!
-        if [[ "$IS_TTY" -eq 1 ]]; then
-            while kill -0 "$pid" 2>/dev/null; do
-                printf "\r  ${CYAN}%s${NC} %s ${DIM}(%ds)${NC}\033[K" "${frames[i % 10]}" "$title" "$((SECONDS - start))"
-                i=$((i + 1)); sleep 0.12
-            done
-            printf "\r\033[K"
-        fi
-        wait "$pid" || rc=$?
-    fi
-    cat "$slog" >> "$INSTALL_LOG" 2>/dev/null || true
-    dur=$((SECONDS - start))
-
-    if [[ $rc -eq 0 ]]; then
-        # Tampilkan catatan penting dari step (baris [+] / [!]) bila ada
-        if [[ "${VERBOSE:-0}" != "1" ]]; then
-            grep -E '^\S*\[(\+|!)\]|dilewati' "$slog" 2>/dev/null | sed 's/^/    /' | head -n 6 || true
-        fi
-        echo -e "${GREEN}${BAR_HEAVY}${NC}"
-        echo -e "  ${GREEN}${BOLD}✔ INSTALL SUCCESS${NC}  ${title}  ${DIM}(${dur}s)${NC}"
-        echo -e "${DIM}${BAR_THIN}${NC}"
-    elif [[ "$fatal" == "0" ]]; then
-        echo -e "${YELLOW}${BAR_HEAVY}${NC}"
-        echo -e "  ${YELLOW}${BOLD}⚠ SKIPPED${NC}  ${title}  ${DIM}(exit ${rc}, lanjut)${NC}"
-        echo -e "${DIM}${BAR_THIN}${NC}"
-    else
-        echo -e "${RED}${BAR_HEAVY}${NC}"
-        echo -e "  ${RED}${BOLD}✘ INSTALL FAILED${NC}  ${title}  ${DIM}(exit ${rc})${NC}"
-        echo -e "${RED}${BAR_HEAVY}${NC}"
-        echo -e "${YELLOW}Log terakhir step ini:${NC}"
-        tail -n 25 "$slog" | sed 's/^/  | /'
-        echo -e "\nLog lengkap: ${INSTALL_LOG} dan ${slog}"
-        exit "$rc"
-    fi
-}
+# shellcheck disable=SC1091
+source "${REPO_DIR}/install/ui.sh"
 
 run_step "Swapfile 2GB"                         "${REPO_DIR}/install/swap.sh"          0
 run_step "Sistem, BBR, Dependencies & OpenSSH"  "${REPO_DIR}/install/system.sh"

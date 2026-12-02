@@ -1,53 +1,76 @@
 #!/usr/bin/env bash
 # =====================================================================
 # UPDATE — perbarui menu/manager TANPA install ulang (akun & config aman)
-#   bash update.sh
+#   bash update.sh            (VERBOSE=1 bash update.sh = output mentah)
 # =====================================================================
 set -euo pipefail
 [[ $EUID -ne 0 ]] && echo "Wajib root!" && exit 1
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Self-heal darurat bila /var/log/syslog membengkak (>200MB) dan memenuhi disk
-if [[ -f /var/log/syslog ]]; then
-    _sys_sz=$(stat -c %s /var/log/syslog 2>/dev/null || echo 0)
-    if [[ "$_sys_sz" =~ ^[0-9]+$ && "$_sys_sz" -gt 209715200 ]]; then
-        truncate -s 0 /var/log/syslog 2>/dev/null || true
-        systemctl restart rsyslog >/dev/null 2>&1 || true
-        echo "[+] /var/log/syslog (>200MB) dikosongkan untuk memulihkan ruang disk."
-    fi
-fi
-
+export GREEN='\033[0;32m' CYAN='\033[0;36m' YELLOW='\033[0;33m' RED='\033[0;31m' NC='\033[0m'
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y >/dev/null 2>&1 || true
-apt-get install -y jq socat cron util-linux procps iproute2 iptables ethtool >/dev/null 2>&1 || true
-[[ -f "$D/install/gotop.sh" ]] && bash "$D/install/gotop.sh" || true
+IS_TTY=0; [[ -t 1 ]] && IS_TTY=1
+INSTALL_LOG="/var/log/tunnel-update.log"; : > "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/tunnel-update.log"
+TOTAL_STEPS=7
+# shellcheck disable=SC1091
+source "$D/install/ui.sh"
 
-mkdir -p /usr/local/lib /usr/local/lib/tunnel-plus /etc/tunnel/usage /var/log/xray /var/www/backup
-chmod 711 /var/www/backup
-cp "$D/menu/tunnel-lib"  /usr/local/lib/tunnel-lib
-cp "$D/plus/udp-custom.sh" /usr/local/lib/tunnel-plus/udp-custom.sh
-cp "$D/plus/slowdns.sh"    /usr/local/lib/tunnel-plus/slowdns.sh
-cp "$D/menu/ssh-mgr"     /usr/local/bin/ssh-mgr
-cp "$D/menu/xray-mgr"    /usr/local/bin/xray-mgr
-cp "$D/menu/limit-guard"  /usr/local/bin/limit-guard
-cp "$D/menu/tunnel-clean" /usr/local/bin/tunnel-clean
-cp "$D/sshws/ssh-ws"              /usr/local/bin/ssh-ws
-cp "$D/sshws/ovpn-ws"             /usr/local/bin/ovpn-ws
-cp "$D/sshws/ohp-handler"         /usr/local/bin/ohp-handler
-cp "$D/menu/menu"                 /usr/bin/menu
-cp "$D/versi" /etc/tunnel/versi 2>/dev/null || true
-chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
+# ---------------------------------------------------------------------
+# STEP 2: Persiapan sistem & dependensi
+# ---------------------------------------------------------------------
+step_prepare() {
+    # Self-heal darurat bila /var/log/syslog membengkak (>200MB) dan memenuhi disk
+    if [[ -f /var/log/syslog ]]; then
+        local _sys_sz
+        _sys_sz=$(stat -c %s /var/log/syslog 2>/dev/null || echo 0)
+        if [[ "$_sys_sz" =~ ^[0-9]+$ && "$_sys_sz" -gt 209715200 ]]; then
+            truncate -s 0 /var/log/syslog 2>/dev/null || true
+            systemctl restart rsyslog >/dev/null 2>&1 || true
+            echo "[+] /var/log/syslog (>200MB) dikosongkan untuk memulihkan ruang disk."
+        fi
+    fi
+    apt-get update -y >/dev/null 2>&1 || true
+    apt-get install -y jq socat cron util-linux procps iproute2 iptables ethtool >/dev/null 2>&1 || true
+    return 0
+}
 
-cp "$D/sshws/ssh-ws.service"      /etc/systemd/system/ssh-ws.service
-cp "$D/sshws/ovpn-ws.service"     /etc/systemd/system/ovpn-ws.service
-cp "$D/sshws/ohp-ssh.service"     /etc/systemd/system/ohp-ssh.service
-cp "$D/sshws/ohp-openvpn.service" /etc/systemd/system/ohp-openvpn.service
+# ---------------------------------------------------------------------
+# STEP 4: Perbarui menu, manager & service
+# ---------------------------------------------------------------------
+step_files() {
+    mkdir -p /usr/local/lib /usr/local/lib/tunnel-plus /etc/tunnel/usage /var/log/xray /var/www/backup
+    chmod 711 /var/www/backup
+    cp "$D/menu/tunnel-lib"  /usr/local/lib/tunnel-lib
+    cp "$D/plus/udp-custom.sh" /usr/local/lib/tunnel-plus/udp-custom.sh
+    cp "$D/plus/slowdns.sh"    /usr/local/lib/tunnel-plus/slowdns.sh
+    cp "$D/menu/ssh-mgr"     /usr/local/bin/ssh-mgr
+    cp "$D/menu/xray-mgr"    /usr/local/bin/xray-mgr
+    cp "$D/menu/limit-guard"  /usr/local/bin/limit-guard
+    cp "$D/menu/tunnel-clean" /usr/local/bin/tunnel-clean
+    cp "$D/sshws/ssh-ws"              /usr/local/bin/ssh-ws
+    cp "$D/sshws/ovpn-ws"             /usr/local/bin/ovpn-ws
+    cp "$D/sshws/ohp-handler"         /usr/local/bin/ohp-handler
+    cp "$D/menu/menu"                 /usr/bin/menu
+    cp "$D/versi" /etc/tunnel/versi 2>/dev/null || true
+    chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
 
-# Tambahkan frontend OpenVPN SSL (:990) ke HAProxy bila belum ada
-HAP_CFG=/etc/haproxy/haproxy.cfg
-if [[ -f "$HAP_CFG" ]] && ! grep -q 'ft_ovpn_ssl' "$HAP_CFG"; then
-    cp "$HAP_CFG" "${HAP_CFG}.bak"
-    cat <<'HAPEOF' >> "$HAP_CFG"
+    cp "$D/sshws/ssh-ws.service"      /etc/systemd/system/ssh-ws.service
+    cp "$D/sshws/ovpn-ws.service"     /etc/systemd/system/ovpn-ws.service
+    cp "$D/sshws/ohp-ssh.service"     /etc/systemd/system/ohp-ssh.service
+    cp "$D/sshws/ohp-openvpn.service" /etc/systemd/system/ohp-openvpn.service
+    echo "[+] Menu, manager, dan service diperbarui ke versi $(cat "$D/versi" 2>/dev/null || echo ?)"
+    return 0
+}
+
+# ---------------------------------------------------------------------
+# STEP 5: Sinkron HAProxy & Nginx
+# ---------------------------------------------------------------------
+step_proxy() {
+    # Tambahkan frontend OpenVPN SSL (:990) ke HAProxy bila belum ada
+    local HAP_CFG=/etc/haproxy/haproxy.cfg
+    if [[ -f "$HAP_CFG" ]] && ! grep -q 'ft_ovpn_ssl' "$HAP_CFG"; then
+        cp "$HAP_CFG" "${HAP_CFG}.bak"
+        cat <<'HAPEOF' >> "$HAP_CFG"
 
 frontend ft_ovpn_ssl
     bind 0.0.0.0:990 ssl crt /etc/haproxy/hap.pem
@@ -59,43 +82,48 @@ backend bk_ovpn_tcp
     mode tcp
     server ovpn_tcp_local 127.0.0.1:1194
 HAPEOF
-    if haproxy -c -f "$HAP_CFG" >/dev/null 2>&1; then
-        systemctl reload haproxy 2>/dev/null || systemctl restart haproxy 2>/dev/null || true
-        echo "[+] HAProxy diperbarui (OpenVPN SSL :990)."
-    else
-        mv "${HAP_CFG}.bak" "$HAP_CFG"
-        echo "[!] Gagal validasi HAProxy; config lama dipertahankan."
+        if haproxy -c -f "$HAP_CFG" >/dev/null 2>&1; then
+            systemctl reload haproxy 2>/dev/null || systemctl restart haproxy 2>/dev/null || true
+            echo "[+] HAProxy diperbarui (OpenVPN SSL :990)."
+        else
+            mv "${HAP_CFG}.bak" "$HAP_CFG"
+            echo "[!] Gagal validasi HAProxy; config lama dipertahankan."
+        fi
     fi
-fi
 
-# Perbarui Nginx tunneling untuk /ovpn, /ss-ws, /ss-grpc, /backup/ tanpa menimpa domain custom
-NGX_CFG=/etc/nginx/sites-available/tunneling
-BAK_LOC_CNT=0
-[[ -f "$NGX_CFG" ]] && BAK_LOC_CNT=$(grep -c 'location \^~ /backup/' "$NGX_CFG" 2>/dev/null || true)
-[[ "$BAK_LOC_CNT" =~ ^[0-9]+$ ]] || BAK_LOC_CNT=0
-if [[ -f "$NGX_CFG" ]] && { ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q 'location = /ss-ws' "$NGX_CFG" || ! grep -q '/ss-grpc' "$NGX_CFG" || [[ "$BAK_LOC_CNT" -lt 3 ]]; }; then
-    CUR_DOMAIN=$(grep -oP 'server_name\s+\K[^;\s_]+' "$NGX_CFG" 2>/dev/null | head -n1 || true)
-    [[ -z "$CUR_DOMAIN" ]] && CUR_DOMAIN="yourdomain.com"
-    cp "$NGX_CFG" "${NGX_CFG}.bak"
-    sed "s/__DOMAIN__/${CUR_DOMAIN}/g" "$D/config/nginx-tunneling.conf" > "$NGX_CFG"
-    NGX_ERR=$(nginx -t 2>&1 || true)
-    if grep -qi 'unknown directive "http2"' <<< "$NGX_ERR"; then
-        sed -i 's|listen 127\.0\.0\.1:8444 proxy_protocol;|listen 127.0.0.1:8444 http2 proxy_protocol;|; /^[[:space:]]*http2 on;/d' "$NGX_CFG"
+    # Perbarui Nginx tunneling untuk /ovpn, /ss-ws, /ss-grpc, /backup/ tanpa menimpa domain custom
+    local NGX_CFG=/etc/nginx/sites-available/tunneling BAK_LOC_CNT=0 CUR_DOMAIN NGX_ERR
+    [[ -f "$NGX_CFG" ]] && BAK_LOC_CNT=$(grep -c 'location \^~ /backup/' "$NGX_CFG" 2>/dev/null || true)
+    [[ "$BAK_LOC_CNT" =~ ^[0-9]+$ ]] || BAK_LOC_CNT=0
+    if [[ -f "$NGX_CFG" ]] && { ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q 'location = /ss-ws' "$NGX_CFG" || ! grep -q '/ss-grpc' "$NGX_CFG" || [[ "$BAK_LOC_CNT" -lt 3 ]]; }; then
+        CUR_DOMAIN=$(grep -oP 'server_name\s+\K[^;\s_]+' "$NGX_CFG" 2>/dev/null | head -n1 || true)
+        [[ -z "$CUR_DOMAIN" ]] && CUR_DOMAIN="yourdomain.com"
+        cp "$NGX_CFG" "${NGX_CFG}.bak"
+        sed "s/__DOMAIN__/${CUR_DOMAIN}/g" "$D/config/nginx-tunneling.conf" > "$NGX_CFG"
+        NGX_ERR=$(nginx -t 2>&1 || true)
+        if grep -qi 'unknown directive "http2"' <<< "$NGX_ERR"; then
+            sed -i 's|listen 127\.0\.0\.1:8444 proxy_protocol;|listen 127.0.0.1:8444 http2 proxy_protocol;|; /^[[:space:]]*http2 on;/d' "$NGX_CFG"
+        fi
+        if nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+            echo "[+] Nginx diperbarui (/ovpn, /ss-ws, /ss-grpc, /backup/) dengan domain: ${CUR_DOMAIN}"
+        else
+            mv "${NGX_CFG}.bak" "$NGX_CFG"
+            echo "[!] Gagal validasi Nginx; config lama dipertahankan."
+        fi
     fi
-    if nginx -t >/dev/null 2>&1; then
-        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
-        echo "[+] Nginx diperbarui (/ovpn, /ss-ws, /ss-grpc, /backup/) dengan domain: ${CUR_DOMAIN}"
-    else
-        mv "${NGX_CFG}.bak" "$NGX_CFG"
-        echo "[!] Gagal validasi Nginx; config lama dipertahankan."
-    fi
-fi
+    return 0
+}
 
-# Pulihkan config.conf jika terpotong 0 byte (misal akibat disk penuh sebelumnya)
-CONF=/etc/tunnel/config.conf
-if [[ ! -s "$CONF" ]]; then
-    _tmp_conf=$(mktemp /etc/tunnel/.config.conf.XXXXXX)
-    cat > "$_tmp_conf" << 'CONFEOF'
+# ---------------------------------------------------------------------
+# STEP 6: Config & hardening
+# ---------------------------------------------------------------------
+step_config() {
+    # Pulihkan config.conf jika terpotong 0 byte (misal akibat disk penuh sebelumnya)
+    local CONF=/etc/tunnel/config.conf _tmp_conf CUR_CLIENT
+    if [[ ! -s "$CONF" ]]; then
+        _tmp_conf=$(mktemp /etc/tunnel/.config.conf.XXXXXX)
+        cat > "$_tmp_conf" << 'CONFEOF'
 CLIENT_NAME="wibukarbit"
 SCRIPT_NAME="wibukarbit"
 THEME="blue"
@@ -115,77 +143,104 @@ AUTO_CLEAN_HOURS=6
 LOW_RAM_MODE=0
 ISP_CACHE=""
 CONFEOF
-    chmod 644 "$_tmp_conf"
-    mv -f "$_tmp_conf" "$CONF"
-    echo "[+] /etc/tunnel/config.conf kosong/hilang dipulihkan ke default aman."
-fi
-
-# Tambahkan setting baru ke config lama (tanpa menimpa isinya)
-if [[ -f "$CONF" ]]; then
-    CUR_CLIENT=$(awk -F= '/^CLIENT_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' "$CONF")
-    CUR_CLIENT="${CUR_CLIENT:-wibukarbit}"
-    grep -q '^SCRIPT_NAME=' "$CONF" || echo "SCRIPT_NAME=\"${CUR_CLIENT}\"" >> "$CONF"
-    grep -q '^BUG_HOST=' "$CONF" || echo 'BUG_HOST="Masukan_Bug"' >> "$CONF"
-    grep -q '^WS_RESPONSE=' "$CONF" || echo 'WS_RESPONSE="Switching Protocols"' >> "$CONF"
-    grep -q '^WS_RESPONSE_COLOR=' "$CONF" || echo 'WS_RESPONSE_COLOR=""' >> "$CONF"
-    grep -q '^BACKEND_URL=' "$CONF" || echo 'BACKEND_URL=""' >> "$CONF"
-    grep -q '^LOCK_HOURS=' "$CONF" || echo 'LOCK_HOURS=3' >> "$CONF"
-    grep -q '^EXPIRED_PURGE_DAYS=' "$CONF" || echo 'EXPIRED_PURGE_DAYS=5' >> "$CONF"
-    grep -q '^IDLE_DISCONNECT_ENABLED=' "$CONF" || echo 'IDLE_DISCONNECT_ENABLED=0' >> "$CONF"
-    grep -q '^IDLE_KICK_MINS=' "$CONF" || echo 'IDLE_KICK_MINS=5' >> "$CONF"
-    grep -q '^AUTO_CLEAN_LOGS=' "$CONF" || echo 'AUTO_CLEAN_LOGS=1' >> "$CONF"
-    grep -q '^AUTO_CLEAN_HOURS=' "$CONF" || echo 'AUTO_CLEAN_HOURS=6' >> "$CONF"
-    grep -q '^LOW_RAM_MODE=' "$CONF" || echo 'LOW_RAM_MODE=0' >> "$CONF"
-    echo "Auto Lock saat ini: $(grep '^AUTO_KILL_LOCK=' "$CONF" || echo 'AUTO_KILL_LOCK=0') (1 = lock akun saat lewat Limit IP)."
-fi
-
-# Hardening BadVPN (cegah EMFILE 1024 FD spam 21GB syslog) & journald guard
-for PORT in 7100 7200 7300; do
-    _bf="/etc/systemd/system/badvpn-${PORT}.service"
-    if [[ -f "$_bf" ]] && ! grep -q '^LimitNOFILE=' "$_bf"; then
-        sed -i '/^\[Service\]/a LimitNOFILE=65536\nLogRateLimitIntervalSec=30s\nLogRateLimitBurst=100' "$_bf"
+        chmod 644 "$_tmp_conf"
+        mv -f "$_tmp_conf" "$CONF"
+        echo "[+] /etc/tunnel/config.conf kosong/hilang dipulihkan ke default aman."
     fi
-done
-for _bp in $(pgrep -x badvpn-udpgw 2>/dev/null || true); do
-    prlimit --pid "$_bp" --nofile=65536:524288 >/dev/null 2>&1 || true
-done
 
-mkdir -p /etc/systemd/journald.conf.d
-cat > /etc/systemd/journald.conf.d/90-tunnel-guard.conf << 'JEOF'
+    # Tambahkan setting baru ke config lama (tanpa menimpa isinya)
+    if [[ -f "$CONF" ]]; then
+        CUR_CLIENT=$(awk -F= '/^CLIENT_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' "$CONF")
+        CUR_CLIENT="${CUR_CLIENT:-wibukarbit}"
+        grep -q '^SCRIPT_NAME=' "$CONF" || echo "SCRIPT_NAME=\"${CUR_CLIENT}\"" >> "$CONF"
+        grep -q '^BUG_HOST=' "$CONF" || echo 'BUG_HOST="Masukan_Bug"' >> "$CONF"
+        grep -q '^WS_RESPONSE=' "$CONF" || echo 'WS_RESPONSE="Switching Protocols"' >> "$CONF"
+        grep -q '^WS_RESPONSE_COLOR=' "$CONF" || echo 'WS_RESPONSE_COLOR=""' >> "$CONF"
+        grep -q '^BACKEND_URL=' "$CONF" || echo 'BACKEND_URL=""' >> "$CONF"
+        grep -q '^LOCK_HOURS=' "$CONF" || echo 'LOCK_HOURS=3' >> "$CONF"
+        grep -q '^EXPIRED_PURGE_DAYS=' "$CONF" || echo 'EXPIRED_PURGE_DAYS=5' >> "$CONF"
+        grep -q '^IDLE_DISCONNECT_ENABLED=' "$CONF" || echo 'IDLE_DISCONNECT_ENABLED=0' >> "$CONF"
+        grep -q '^IDLE_KICK_MINS=' "$CONF" || echo 'IDLE_KICK_MINS=5' >> "$CONF"
+        grep -q '^AUTO_CLEAN_LOGS=' "$CONF" || echo 'AUTO_CLEAN_LOGS=1' >> "$CONF"
+        grep -q '^AUTO_CLEAN_HOURS=' "$CONF" || echo 'AUTO_CLEAN_HOURS=6' >> "$CONF"
+        grep -q '^LOW_RAM_MODE=' "$CONF" || echo 'LOW_RAM_MODE=0' >> "$CONF"
+        echo "[+] Auto Lock saat ini: $(grep '^AUTO_KILL_LOCK=' "$CONF" || echo 'AUTO_KILL_LOCK=0') (1 = lock akun saat lewat Limit IP)."
+    fi
+
+    # Hardening BadVPN (cegah EMFILE 1024 FD spam 21GB syslog) & journald guard
+    local PORT _bf _bp
+    for PORT in 7100 7200 7300; do
+        _bf="/etc/systemd/system/badvpn-${PORT}.service"
+        if [[ -f "$_bf" ]] && ! grep -q '^LimitNOFILE=' "$_bf"; then
+            sed -i '/^\[Service\]/a LimitNOFILE=65536\nLogRateLimitIntervalSec=30s\nLogRateLimitBurst=100' "$_bf"
+        fi
+    done
+    for _bp in $(pgrep -x badvpn-udpgw 2>/dev/null || true); do
+        prlimit --pid "$_bp" --nofile=65536:524288 >/dev/null 2>&1 || true
+    done
+
+    mkdir -p /etc/systemd/journald.conf.d
+    cat > /etc/systemd/journald.conf.d/90-tunnel-guard.conf << 'JEOF'
 [Journal]
 SystemMaxUse=100M
 RuntimeMaxUse=50M
 RateLimitIntervalSec=30s
 RateLimitBurst=1000
 JEOF
-[[ -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf && ! -s /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf ]] && rm -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf
-systemctl restart systemd-journald >/dev/null 2>&1 || true
-journalctl --vacuum-size=100M >/dev/null 2>&1 || true
+    [[ -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf && ! -s /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf ]] && rm -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+    journalctl --vacuum-size=100M >/dev/null 2>&1 || true
+    return 0
+}
 
-# Self-heal ssh-accounts.db bila terpotong 0 byte
-[[ ! -s /etc/tunnel/ssh-accounts.db ]] && /usr/local/bin/ssh-mgr rebuild-db || true
+# ---------------------------------------------------------------------
+# STEP 7: Aktifkan layanan
+# ---------------------------------------------------------------------
+step_services() {
+    # Self-heal ssh-accounts.db bila terpotong 0 byte
+    [[ ! -s /etc/tunnel/ssh-accounts.db ]] && /usr/local/bin/ssh-mgr rebuild-db || true
 
-/usr/local/bin/xray-mgr ensure-config      # access log + ss-ws + ss-grpc + outbound 'blocked'
-/usr/local/bin/ssh-mgr ensure-openvpn      # OpenVPN UDP & TCP + status-version 2 + management socket
-/usr/local/bin/ssh-mgr sync-iptables || true
+    /usr/local/bin/xray-mgr ensure-config      # access log + ss-ws + ss-grpc + outbound 'blocked'
+    /usr/local/bin/ssh-mgr ensure-openvpn      # OpenVPN UDP & TCP + status-version 2 + management socket
+    /usr/local/bin/ssh-mgr sync-iptables || true
 
-cat > /etc/cron.d/tunnel-limit-guard << 'CRON'
+    cat > /etc/cron.d/tunnel-limit-guard << 'CRON'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root flock -n /run/tunnel-guard.lock /usr/local/bin/limit-guard >/dev/null 2>&1
 @reboot root /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1
 CRON
 
-cat > /etc/cron.d/tunnel-auto-clean << 'CRON'
+    cat > /etc/cron.d/tunnel-auto-clean << 'CRON'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 */6 * * * root /usr/local/bin/tunnel-clean >/dev/null 2>&1
 CRON
-systemctl daemon-reload
-systemctl enable --now ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
-systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
-[[ -f /etc/openvpn/tcp.conf ]] && systemctl enable --now openvpn@tcp >/dev/null 2>&1 || true
-[[ -f /etc/systemd/system/udp-custom.service ]] && systemctl enable --now udp-custom >/dev/null 2>&1 || true
-[[ -f /etc/systemd/system/slowdns.service ]] && systemctl enable --now slowdns >/dev/null 2>&1 || true
-netfilter-persistent save >/dev/null 2>&1 || true
-echo "[+] Update selesai. Ketik: menu"
+    systemctl daemon-reload
+    systemctl enable --now ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
+    systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
+    [[ -f /etc/openvpn/tcp.conf ]] && systemctl enable --now openvpn@tcp >/dev/null 2>&1 || true
+    [[ -f /etc/systemd/system/udp-custom.service ]] && systemctl enable --now udp-custom >/dev/null 2>&1 || true
+    [[ -f /etc/systemd/system/slowdns.service ]] && systemctl enable --now slowdns >/dev/null 2>&1 || true
+    netfilter-persistent save >/dev/null 2>&1 || true
+    echo "[+] Layanan tunnel diaktifkan ulang."
+    return 0
+}
+
+echo ""
+echo -e "${CYAN}====================================================${NC}"
+echo -e "${GREEN}   UPDATE TUNNELING SERVER                          ${NC}"
+echo -e "${CYAN}====================================================${NC}"
+
+run_step "Swapfile 2GB"                       "$D/install/swap.sh"  0
+run_step "Persiapan sistem & dependensi"      step_prepare
+run_step "gotop (monitor sistem ringan)"      "$D/install/gotop.sh" 0
+run_step "Perbarui menu, manager & service"   step_files
+run_step "Sinkron HAProxy & Nginx"            step_proxy
+run_step "Config & hardening"                 step_config
+run_step "Aktifkan layanan"                   step_services
+
+echo ""
+echo -e "${GREEN}${BAR_HEAVY}${NC}"
+echo -e "  ${GREEN}${BOLD}✔ UPDATE SELESAI${NC}  versi $(cat "$D/versi" 2>/dev/null || echo ?)  ${DIM}— ketik: menu${NC}"
+echo -e "${GREEN}${BAR_HEAVY}${NC}"
