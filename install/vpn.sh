@@ -8,9 +8,9 @@ if [[ ! -f /etc/openvpn/server/ca.crt || ! -f /etc/openvpn/server/ta.key ]]; the
     cp -rf /usr/share/easy-rsa/* /etc/openvpn/easy-rsa/
     cd /etc/openvpn/easy-rsa
     rm -f vars
-    EASYRSA_BATCH=1 EASYRSA_REQ_CN=vpnserver ./easyrsa --batch init-pki >/dev/null
+    EASYRSA_BATCH=1 ./easyrsa --batch init-pki >/dev/null
     EASYRSA_BATCH=1 EASYRSA_REQ_CN=vpnserver ./easyrsa --batch build-ca nopass >/dev/null
-    EASYRSA_BATCH=1 EASYRSA_REQ_CN=vpnserver ./easyrsa --batch build-server-full server nopass >/dev/null
+    EASYRSA_BATCH=1 ./easyrsa --batch build-server-full server nopass >/dev/null
     EASYRSA_BATCH=1 ./easyrsa --batch gen-dh >/dev/null
     openvpn --genkey --secret /etc/openvpn/ta.key 2>/dev/null || openvpn --genkey secret /etc/openvpn/ta.key
     cp pki/ca.crt pki/issued/server.crt pki/private/server.key pki/dh.pem /etc/openvpn/server/
