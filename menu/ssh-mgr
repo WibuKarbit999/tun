@@ -155,8 +155,10 @@ cmd_ensure_openvpn() {
     fi
 
     if [[ ! -f /etc/openvpn/tcp.conf && -f /etc/openvpn/server/ca.crt && -f /etc/openvpn/server/ta.key ]]; then
+        local ovpn_pam="/usr/lib/openvpn/openvpn-plugin-auth-pam.so"
+        [[ -f "$ovpn_pam" ]] || ovpn_pam=$(find /usr/lib /usr/lib64 -name 'openvpn-plugin-auth-pam.so' 2>/dev/null | head -n1 || echo "/usr/lib/openvpn/openvpn-plugin-auth-pam.so")
         mkdir -p /var/log/openvpn
-        cat <<'EOF' > /etc/openvpn/tcp.conf
+        cat <<EOF > /etc/openvpn/tcp.conf
 port 1194
 proto tcp
 dev tun
@@ -180,7 +182,7 @@ status /var/log/openvpn/openvpn-tcp-status.log 10
 status-version 2
 management /run/openvpn-tcp.sock unix
 verb 3
-plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login
+plugin ${ovpn_pam} login
 verify-client-cert none
 username-as-common-name
 EOF

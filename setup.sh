@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =========================================================================
 # MULTI-PROTOCOL TUNNELING SUITE (100% PURE BASH / ZERO PYTHON)
-# Target: Ubuntu 20.04/22.04/24.04 | Debian 11/12/13
+# Target: Ubuntu 20.04/22.04/24.04/26.04 | Debian 11/12/13
 # =========================================================================
 set -euo pipefail
 
@@ -12,6 +12,31 @@ export RED='\033[0;31m'
 export NC='\033[0m'
 
 [[ $EUID -ne 0 ]] && echo -e "${RED}Wajib dijalankan sebagai root!${NC}" && exit 1
+
+# Deteksi OS & validasi target (Ubuntu 20/22/24/26 | Debian 11/12/13)
+OS_ID=""; OS_VERSION=""; OS_MAJOR=""; OS_PRETTY="Unknown"
+if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    source /etc/os-release
+    OS_ID="${ID,,}"
+    OS_VERSION="${VERSION_ID:-}"
+    OS_MAJOR="${OS_VERSION%%.*}"
+    OS_PRETTY="${PRETTY_NAME:-${OS_ID} ${OS_VERSION}}"
+fi
+
+OS_SUPPORTED=0
+case "${OS_ID}:${OS_MAJOR}" in
+    ubuntu:20|ubuntu:22|ubuntu:24|ubuntu:26) OS_SUPPORTED=1 ;;
+    debian:11|debian:12|debian:13)           OS_SUPPORTED=1 ;;
+esac
+
+if [[ "$OS_SUPPORTED" -ne 1 && "${FORCE_OS:-0}" != "1" ]]; then
+    echo -e "${RED}[-] OS tidak didukung: ${OS_PRETTY}${NC}"
+    echo -e "${YELLOW}[!] Target OS yang didukung: Ubuntu 20/22/24/26 | Debian 11/12/13${NC}"
+    echo -e "    (Jika tetap ingin memaksa: FORCE_OS=1 bash $0)"
+    exit 1
+fi
+export OS_ID OS_VERSION OS_MAJOR OS_PRETTY
 
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
@@ -46,6 +71,7 @@ clear
 echo -e "${CYAN}====================================================${NC}"
 echo -e "${GREEN}   TUNNELING SERVER INSTALLER (100% PURE BASH)      ${NC}"
 echo -e "${CYAN}====================================================${NC}"
+echo -e "  OS        : ${YELLOW}${OS_PRETTY}${NC}"
 echo -e "  IP Server : ${YELLOW}${MY_IP}${NC}"
 echo -e "  Versi     : ${YELLOW}$(cat "${REPO_DIR}/versi" 2>/dev/null || echo 1.0.0)${NC}"
 echo ""

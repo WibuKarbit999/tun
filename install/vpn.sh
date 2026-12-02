@@ -11,12 +11,24 @@ if [[ ! -f /etc/openvpn/server/ca.crt || ! -f /etc/openvpn/server/ta.key ]]; the
     ./easyrsa --batch build-ca nopass 2>/dev/null
     ./easyrsa --batch build-server-full server nopass 2>/dev/null
     ./easyrsa gen-dh 2>/dev/null
-    openvpn --genkey secret /etc/openvpn/ta.key 2>/dev/null
+    openvpn --genkey --secret /etc/openvpn/ta.key 2>/dev/null || openvpn --genkey secret /etc/openvpn/ta.key 2>/dev/null
     cp pki/ca.crt pki/issued/server.crt pki/private/server.key pki/dh.pem /etc/openvpn/server/
     cp /etc/openvpn/ta.key /etc/openvpn/server/
 fi
 
-cat <<'EOF' > /etc/openvpn/server.conf
+OVPN_PAM="/usr/lib/openvpn/openvpn-plugin-auth-pam.so"
+if [[ ! -f "$OVPN_PAM" ]]; then
+    OVPN_PAM=$(find /usr/lib /usr/lib64 -name 'openvpn-plugin-auth-pam.so' 2>/dev/null | head -n1 || echo "/usr/lib/openvpn/openvpn-plugin-auth-pam.so")
+fi
+
+# OpenVPN 2.5/2.6 (Ubuntu 22/24/26, Debian 12/13) membutuhkan data-ciphers agar AES-256-CBC tetap kompatibel
+OVPN_CIPHER_EXTRA=""
+OVPN_VER=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}' || echo "2.4")
+if [[ "$(printf '%s\n2.5\n' "$OVPN_VER" | sort -V | head -n1)" == "2.5" ]]; then
+    OVPN_CIPHER_EXTRA=$'data-ciphers AES-256-GCM:AES-128-GCM:AES-256-CBC\ndata-ciphers-fallback AES-256-CBC'
+fi
+
+cat <<EOF > /etc/openvpn/server.conf
 port 1194
 proto udp
 dev tun
@@ -32,6 +44,7 @@ push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 keepalive 10 120
 cipher AES-256-CBC
+${OVPN_CIPHER_EXTRA}
 user nobody
 group nogroup
 persist-key
@@ -40,12 +53,12 @@ status /var/log/openvpn/openvpn-status.log 10
 status-version 2
 management /run/openvpn-server.sock unix
 verb 3
-plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login
+plugin ${OVPN_PAM} login
 verify-client-cert none
 username-as-common-name
 EOF
 
-cat <<'EOF' > /etc/openvpn/tcp.conf
+cat <<EOF > /etc/openvpn/tcp.conf
 port 1194
 proto tcp
 dev tun
@@ -61,6 +74,7 @@ push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 keepalive 10 120
 cipher AES-256-CBC
+${OVPN_CIPHER_EXTRA}
 user nobody
 group nogroup
 persist-key
@@ -69,7 +83,7 @@ status /var/log/openvpn/openvpn-tcp-status.log 10
 status-version 2
 management /run/openvpn-tcp.sock unix
 verb 3
-plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login
+plugin ${OVPN_PAM} login
 verify-client-cert none
 username-as-common-name
 EOF

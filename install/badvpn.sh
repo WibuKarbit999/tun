@@ -4,9 +4,10 @@ set -euo pipefail
 echo -e "${YELLOW}[2/7] Setup BadVPN UDPGW (7100, 7200, 7300)...${NC}"
 if [[ ! -f /usr/local/bin/badvpn-udpgw ]]; then
     cd /tmp
+    rm -rf /tmp/badvpn 2>/dev/null || true
     git clone --depth 1 https://github.com/ambrop72/badvpn.git
     cd badvpn && mkdir -p build && cd build
-    cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 > /dev/null
+    cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 > /dev/null
     make install > /dev/null
     cd /tmp && find /tmp/badvpn -depth -delete 2>/dev/null || true
 fi

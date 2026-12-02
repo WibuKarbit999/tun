@@ -32,5 +32,56 @@ systemctl enable --now vnstat > /dev/null 2>&1 || true
 
 grep -qx '/bin/false' /etc/shells || echo '/bin/false' >> /etc/shells
 cp "${REPO_DIR}/config/banner.txt" /etc/issue.net
+mkdir -p /etc/ssh/sshd_config.d
 cp "${REPO_DIR}/config/sshd-tunnel.conf" /etc/ssh/sshd_config.d/99-tunnel.conf
-sshd -t && systemctl restart ssh
+
+# Filter algoritma legacy sesuai versi OpenSSH pada OS (Ubuntu 20/22/24/26, Debian 11/12/13)
+filter_ssh_algos() {
+    local qtype="$1" list="$2" supported="" item out=""
+    supported=$(ssh -Q "$qtype" 2>/dev/null || true)
+    [[ -z "$supported" ]] && { printf '%s' "$list"; return 0; }
+    local IFS=','
+    for item in $list; do
+        if grep -qx "$item" <<< "$supported"; then
+            out+="${out:+,}${item}"
+        fi
+    done
+    printf '%s' "$out"
+}
+
+_kex=$(filter_ssh_algos kex "diffie-hellman-group14-sha1,diffie-hellman-group1-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group-exchange-sha256")
+_key=$(filter_ssh_algos key "ssh-rsa")
+_ciph=$(filter_ssh_algos cipher "aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc")
+_mac=$(filter_ssh_algos mac "hmac-sha1,hmac-sha1-96")
+
+sed -i '/^\(KexAlgorithms\|HostKeyAlgorithms\|PubkeyAcceptedAlgorithms\|PubkeyAcceptedKeyTypes\|Ciphers\|MACs\) /d' /etc/ssh/sshd_config.d/99-tunnel.conf
+[[ -n "$_kex" ]]  && echo "KexAlgorithms +${_kex}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
+[[ -n "$_key" ]]  && echo "HostKeyAlgorithms +${_key}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
+[[ -n "$_key" ]]  && echo "PubkeyAcceptedAlgorithms +${_key}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
+[[ -n "$_ciph" ]] && echo "Ciphers +${_ciph}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
+[[ -n "$_mac" ]]  && echo "MACs +${_mac}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
+
+# Kompatibilitas OpenSSH < 8.5 (Ubuntu 20.04 / Debian 11): PubkeyAcceptedAlgorithms -> PubkeyAcceptedKeyTypes
+if ! sshd -t >/dev/null 2>&1; then
+    sed -i 's/^PubkeyAcceptedAlgorithms /PubkeyAcceptedKeyTypes /' /etc/ssh/sshd_config.d/99-tunnel.conf
+fi
+for _dir in PubkeyAcceptedAlgorithms PubkeyAcceptedKeyTypes HostKeyAlgorithms KexAlgorithms Ciphers MACs; do
+    sshd -t >/dev/null 2>&1 && break
+    if sshd -t 2>&1 | grep -qi "$_dir"; then
+        sed -i "/^${_dir} /d" /etc/ssh/sshd_config.d/99-tunnel.conf
+    fi
+done
+# Pastikan sshd_config menyertakan sshd_config.d (beberapa image lama belum punya)
+if [[ -f /etc/ssh/sshd_config ]] && ! grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
+    printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> /etc/ssh/sshd_config
+fi
+
+# Ubuntu 24.04 / 26.04: matikan ssh.socket agar multi-port (22, 109, 143, 442) langsung aktif
+if systemctl list-unit-files ssh.socket >/dev/null 2>&1; then
+    if systemctl is-enabled ssh.socket >/dev/null 2>&1 || systemctl is-active ssh.socket >/dev/null 2>&1; then
+        systemctl disable --now ssh.socket >/dev/null 2>&1 || true
+        systemctl enable ssh.service >/dev/null 2>&1 || true
+    fi
+fi
+
+sshd -t && (systemctl restart ssh 2>/dev/null || systemctl restart sshd)

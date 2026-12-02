@@ -1,6 +1,6 @@
 # Multi-Protocol Tunneling Suite (100% Pure Bash)
 
-Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04/22.04/24.04 & Debian 11/12/13.
+Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04/22.04/24.04/26.04 & Debian 11/12/13.
 
 ## Struktur Folder
 ```text

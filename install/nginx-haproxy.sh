@@ -38,6 +38,10 @@ chmod 600 /etc/haproxy/hap.pem
 sed "s/__DOMAIN__/${DOMAIN}/g" "${REPO_DIR}/config/nginx-tunneling.conf" > /etc/nginx/sites-available/tunneling
 ln -sf /etc/nginx/sites-available/tunneling /etc/nginx/sites-enabled/tunneling
 rm -f /etc/nginx/sites-enabled/default
+# Kompatibilitas Nginx < 1.25.1 (Ubuntu 20.04/22.04, Debian 11/12): 'http2 on;' -> 'listen ... http2'
+if ! nginx -t >/dev/null 2>&1 && nginx -t 2>&1 | grep -qi 'unknown directive "http2"'; then
+    sed -i 's|listen 127\.0\.0\.1:8444 proxy_protocol;|listen 127.0.0.1:8444 http2 proxy_protocol;|; /^[[:space:]]*http2 on;/d' /etc/nginx/sites-available/tunneling
+fi
 nginx -t
 systemctl enable nginx && systemctl restart nginx
 
