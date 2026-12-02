@@ -1107,12 +1107,43 @@ menu_status_detail() {
             "$TH2" "$NC"
     }
 
+    _xray_dot() {
+        local lbl="$1" w="$2" ok="$3"
+        if [[ "$ok" -eq 1 ]]; then
+            printf "%b●%b %b%-${w}s%b" "$GR" "$NC" "$WH" "$lbl" "$NC"
+        else
+            printf "%b○%b %b%-${w}s%b" "$RD" "$NC" "$DIM" "$lbl" "$NC"
+        fi
+    }
+    _xray5_row() {
+        local name="$1"
+        name=$(ui_trunc "$name" 11)
+        printf "%b│%b  %b%-11s%b  %s  %s  %s  %s  %s   %b│%b\n" \
+            "$TH2" "$NC" "$WH" "$name" "$NC" \
+            "$(_xray_dot "$2" 6 "$3")" \
+            "$(_xray_dot "$4" 7 "$5")" \
+            "$(_xray_dot "$6" 4 "$7")" \
+            "$(_xray_dot "$8" 2 "$9")" \
+            "$(_xray_dot "${10}" 5 "${11}")" \
+            "$TH2" "$NC"
+    }
+    _xray3_row() {
+        local name="$1"
+        name=$(ui_trunc "$name" 11)
+        printf "%b│%b  %b%-11s%b  %s  %s  %s                  %b│%b\n" \
+            "$TH2" "$NC" "$WH" "$name" "$NC" \
+            "$(_xray_dot "$2" 6 "$3")" \
+            "$(_xray_dot "$4" 7 "$5")" \
+            "$(_xray_dot "$6" 4 "$7")" \
+            "$TH2" "$NC"
+    }
+
     local s_ssh=0 s_udp=0 s_ovpn_ssl=0 s_ovpn_ws=0 s_ovpn_udp=0 s_ovpn_tcp=0
     local s_ohp_ssh=0 s_ohp_ovpn=0 s_wsepro=0 s_bad71=0 s_bad72=0 s_bad73=0
     local s_hap=0 s_cron=0 s_nginx=0
-    local s_vm_tls=0 s_vm_ntls=0 s_vm_grpc=0
-    local s_vl_tls=0 s_vl_ntls=0 s_vl_grpc=0
-    local s_tr_ws=0 s_tr_nws=0 s_tr_grpc=0
+    local s_vm_tls=0 s_vm_ntls=0 s_vm_grpc=0 s_vm_hu=0 s_vm_xhttp=0
+    local s_vl_tls=0 s_vl_ntls=0 s_vl_grpc=0 s_vl_hu=0 s_vl_xhttp=0
+    local s_tr_tls=0 s_tr_ntls=0 s_tr_grpc=0 s_tr_hu=0 s_tr_xhttp=0
     local s_ss_ws=0 s_ss_nws=0 s_ss_grpc=0
 
     _svc_any ssh sshd && s_ssh=1
@@ -1137,14 +1168,20 @@ menu_status_detail() {
             _xray_tag "vmess-ws" && s_vm_ntls=1
             [[ $s_vm_ntls -eq 1 && $s_hap -eq 1 ]] && s_vm_tls=1
             [[ $s_hap -eq 1 ]] && _xray_tag "vmess-grpc" && s_vm_grpc=1
+            _xray_tag "vmess-hu" && _nginx_loc "/vmess-hu" && s_vm_hu=1
+            _xray_tag "vmess-xhttp" && _nginx_loc "/vmess-xhttp" && s_vm_xhttp=1
 
             _xray_tag "vless-ws" && s_vl_ntls=1
             [[ $s_vl_ntls -eq 1 && $s_hap -eq 1 ]] && s_vl_tls=1
             [[ $s_hap -eq 1 ]] && _xray_tag "vless-grpc" && s_vl_grpc=1
+            _xray_tag "vless-hu" && _nginx_loc "/vless-hu" && s_vl_hu=1
+            _xray_tag "vless-xhttp" && _nginx_loc "/vless-xhttp" && s_vl_xhttp=1
 
-            _xray_tag "trojan-ws" && s_tr_ws=1
-            if _xray_tag "trojan-hu" || _xray_tag "trojan-xhttp"; then s_tr_nws=1; fi
+            _xray_tag "trojan-ws" && s_tr_ntls=1
+            [[ $s_tr_ntls -eq 1 && $s_hap -eq 1 ]] && s_tr_tls=1
             [[ $s_hap -eq 1 ]] && _xray_tag "trojan-grpc" && s_tr_grpc=1
+            _xray_tag "trojan-hu" && _nginx_loc "/trojan-hu" && s_tr_hu=1
+            _xray_tag "trojan-xhttp" && _nginx_loc "/trojan-xhttp" && s_tr_xhttp=1
 
             _xray_tag "ss-ws" && _nginx_loc "/ss-ws" && s_ss_ws=1
             [[ $s_hap -eq 1 ]] && _xray_tag "ss-grpc" && _nginx_loc "/ss-grpc" && s_ss_grpc=1
@@ -1154,15 +1191,15 @@ menu_status_detail() {
 
     local c_core=$(( s_ssh + s_udp + s_wsepro + s_ohp_ssh + s_ohp_ovpn + s_bad71 + s_bad72 + s_bad73 + s_hap + s_nginx + s_cron ))
     local c_ovpn=$(( s_ovpn_udp + s_ovpn_tcp + s_ovpn_ssl + s_ovpn_ws ))
-    local c_xray=$(( s_vm_tls + s_vm_ntls + s_vm_grpc + s_vl_tls + s_vl_ntls + s_vl_grpc + s_tr_ws + s_tr_nws + s_tr_grpc + s_ss_ws + s_ss_nws + s_ss_grpc ))
+    local c_xray=$(( s_vm_tls + s_vm_ntls + s_vm_grpc + s_vm_hu + s_vm_xhttp + s_vl_tls + s_vl_ntls + s_vl_grpc + s_vl_hu + s_vl_xhttp + s_tr_tls + s_tr_ntls + s_tr_grpc + s_tr_hu + s_tr_xhttp + s_ss_ws + s_ss_nws + s_ss_grpc ))
     local c_tot=$(( c_core + c_ovpn + c_xray ))
 
-    local b_tot="${c_tot}/27 ON" b_core="${c_core}/11 ON" b_ovpn="${c_ovpn}/4 ON" b_xray="${c_xray}/12 ON"
+    local b_tot="${c_tot}/33 ON" b_core="${c_core}/11 ON" b_ovpn="${c_ovpn}/4 ON" b_xray="${c_xray}/18 ON"
     local col_tot col_core col_ovpn col_xray hdr_vlen ftr_vlen
-    col_tot=$(_badge_col "$c_tot" 27)
+    col_tot=$(_badge_col "$c_tot" 33)
     col_core=$(_badge_col "$c_core" 11)
     col_ovpn=$(_badge_col "$c_ovpn" 4)
-    col_xray=$(_badge_col "$c_xray" 12)
+    col_xray=$(_badge_col "$c_xray" 18)
     hdr_vlen=$(( 28 + ${#b_tot} ))
     ftr_vlen=$(( ${#script_hdr} + ${#ver} + 22 ))
 
@@ -1188,10 +1225,11 @@ menu_status_detail() {
     _svc_row "OpenVPN WS-SSL"        "443 /ovpn (2083)"  "$s_ovpn_ws"
 
     ui_section "XRAY CORE PROTOCOLS" "${#b_xray}" "${col_xray}${b_xray}${NC}"
-    _dots3_row "VMess"       "WS-TLS" "$s_vm_tls" "WS-NTLS" "$s_vm_ntls" "gRPC" "$s_vm_grpc"
-    _dots3_row "VLESS"       "WS-TLS" "$s_vl_tls" "WS-NTLS" "$s_vl_ntls" "gRPC" "$s_vl_grpc"
-    _dots3_row "Trojan"      "WS"     "$s_tr_ws"  "Non-WS"  "$s_tr_nws"  "gRPC" "$s_tr_grpc"
-    _dots3_row "Shadowsocks" "WS"     "$s_ss_ws"  "Non-WS"  "$s_ss_nws"  "gRPC" "$s_ss_grpc"
+    _xray5_row "VMess"       "WS-TLS" "$s_vm_tls" "WS-NTLS" "$s_vm_ntls" "gRPC" "$s_vm_grpc" "HU" "$s_vm_hu" "XHTTP" "$s_vm_xhttp"
+    _xray5_row "VLESS"       "WS-TLS" "$s_vl_tls" "WS-NTLS" "$s_vl_ntls" "gRPC" "$s_vl_grpc" "HU" "$s_vl_hu" "XHTTP" "$s_vl_xhttp"
+    _xray5_row "Trojan"      "WS-TLS" "$s_tr_tls" "WS-NTLS" "$s_tr_ntls" "gRPC" "$s_tr_grpc" "HU" "$s_tr_hu" "XHTTP" "$s_tr_xhttp"
+    _xray3_row "Shadowsocks" "WS"     "$s_ss_ws"  "Non-WS"  "$s_ss_nws"  "gRPC" "$s_ss_grpc"
+    ui_row 19 "  ${DIM}HU = HTTP Upgrade${NC}"
 
     ui_box_mid
     ui_row_center "$ftr_vlen" "${TH}${script_hdr}${NC}  ${DIM}•${NC}  ${DIM}v${ver}${NC}  ${DIM}•${NC}  ${GR}●${NC} ${DIM}ON${NC}  ${RD}○${NC} ${DIM}OFF${NC}"
@@ -1266,35 +1304,537 @@ menu_restart_all() {
     sleep 1
 }
 
-menu_backup() {
+BACKUP_WEB_DIR="${BACKUP_WEB_DIR:-/var/www/backup}"
+
+ensure_nginx_backup_loc() {
+    mkdir -p "$BACKUP_WEB_DIR"
+    chmod 711 "$BACKUP_WEB_DIR" 2>/dev/null || true
+    [[ -f "$NGINX_CONF" ]] || return 0
+    local loc_root loc_bak tmp
+    loc_root=$(grep -cE '^[[:space:]]*location[[:space:]]+/[[:space:]]*\{' "$NGINX_CONF" 2>/dev/null || true)
+    loc_bak=$(grep -cE 'location[[:space:]]+\^~[[:space:]]+/backup/' "$NGINX_CONF" 2>/dev/null || true)
+    [[ "$loc_root" =~ ^[0-9]+$ ]] || loc_root=0
+    [[ "$loc_bak" =~ ^[0-9]+$ ]] || loc_bak=0
+    (( loc_root > 0 && loc_bak < loc_root )) || return 0
+
+    cp "$NGINX_CONF" "${NGINX_CONF}.bak"
+    tmp=$(mktemp)
+    awk '
+        BEGIN { has_b = 0 }
+        /^[[:space:]]*server[[:space:]]*\{/ { has_b = 0 }
+        /location[[:space:]]+\^~[[:space:]]+\/backup\// { has_b = 1 }
+        /^[[:space:]]*location[[:space:]]+\/[[:space:]]*\{/ {
+            if (!has_b) {
+                print "    location ^~ /backup/ {"
+                print "        alias /var/www/backup/;"
+                print "        autoindex off;"
+                print "        types {}"
+                print "        default_type application/octet-stream;"
+                print "        add_header X-Robots-Tag \"noindex, nofollow\" always;"
+                print "    }"
+                has_b = 1
+            }
+        }
+        { print }
+    ' "$NGINX_CONF" > "$tmp"
+    mv "$tmp" "$NGINX_CONF"
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+    else
+        mv "${NGINX_CONF}.bak" "$NGINX_CONF"
+        return 1
+    fi
+}
+
+backup_tz_tag() {
+    local tz
+    tz=$(date +"%Z" 2>/dev/null || echo "UTC")
+    case "$tz" in
+        +07) tz="WIB" ;;
+        +08) tz="WITA" ;;
+        +09) tz="WIT" ;;
+    esac
+    tz=$(printf '%s' "$tz" | tr '+' 'p' | tr '-' 'm' | tr -cd 'A-Za-z0-9_')
+    [[ -z "$tz" ]] && tz="UTC"
+    printf '%s' "$tz"
+}
+
+backup_url_for() {
+    local uid="$1" fname="$2" dom
+    dom=$(get_domain)
+    if [[ -n "$dom" && "$dom" != "$MY_IP" && "$dom" != "yourdomain.com" ]]; then
+        printf 'https://%s/backup/%s/%s' "$dom" "$uid" "$fname"
+    else
+        printf 'http://%s/backup/%s/%s' "${MY_IP:-127.0.0.1}" "$uid" "$fname"
+    fi
+}
+
+restore_sync_ssh_users() {
+    local count=0 user pass exp lip qgb st lu uid_num exp_date_sys
+    [[ -f "$SSH_DB" ]] || { echo 0; return 0; }
+    while IFS='|' read -r user pass exp lip qgb st lu; do
+        [[ -z "$user" || ! "$user" =~ ^[a-zA-Z0-9_-]+$ || "$user" == "root" ]] && continue
+        if id "$user" >/dev/null 2>&1; then
+            uid_num=$(id -u "$user" 2>/dev/null || echo 0)
+            (( uid_num < 1000 )) && continue
+        fi
+        if [[ "$exp" =~ ^[0-9]+$ && "$exp" -gt 0 ]]; then
+            exp_date_sys=$(date -d "@${exp}" +"%Y-%m-%d" 2>/dev/null || date -d "+30 days" +"%Y-%m-%d")
+        else
+            exp_date_sys=$(date -d "+30 days" +"%Y-%m-%d")
+        fi
+        if ! id "$user" >/dev/null 2>&1; then
+            useradd -e "$exp_date_sys" -s /bin/false -M "$user" 2>/dev/null || continue
+        else
+            chage -E "$exp_date_sys" "$user" >/dev/null 2>&1 || true
+        fi
+        if [[ -n "$pass" ]]; then
+            printf '%s:%s\n' "$user" "$pass" | chpasswd >/dev/null 2>&1 || true
+        fi
+        if [[ "${st:-ACTIVE}" == "ACTIVE" ]]; then
+            passwd -u "$user" >/dev/null 2>&1 || true
+        else
+            passwd -l "$user" >/dev/null 2>&1 || true
+        fi
+        count=$((count + 1))
+    done < "$SSH_DB"
+    echo "$count"
+}
+
+backup_create() {
     clear
     print_dbl
-    print_center "[ BACKUP & RESTORE DATA ]" "$TH"
+    print_center "[ BUAT BACKUP ENKRIPSI (URL + PASSWORD) ]" "$TH"
     print_dbl
-    echo "  [1] Buat Backup (/root/backup-tunnel.tar.gz)"
-    echo "  [2] Restore dari /root/backup-tunnel.tar.gz"
-    echo "  [0] Kembali"
+    if ! command -v openssl >/dev/null 2>&1; then
+        echo -e "${RD}[-] openssl tidak ditemukan. Install paket openssl terlebih dahulu.${NC}"
+        pause_enter
+        return
+    fi
+
+    if ! ensure_nginx_backup_loc; then
+        echo -e "${YL}[!] Peringatan: gagal update route /backup/ di Nginx. Cek config Nginx.${NC}"
+    fi
+
+    local pw1="" pw2=""
+    echo -e "  ${DIM}Password dipakai untuk mengenkripsi file backup (AES-256).${NC}"
+    echo -e "  ${DIM}Simpan password baik-baik untuk restore di VPS ini / VPS lain.${NC}"
+    print_sgl
+    read -rsp "  Masukkan Password Backup : " pw1; echo ""
+    if [[ -z "$pw1" ]]; then
+        echo -e "${RD}[-] Password tidak boleh kosong. Backup dibatalkan.${NC}"
+        pause_enter
+        return
+    fi
+    read -rsp "  Konfirmasi Password      : " pw2; echo ""
+    if [[ "$pw1" != "$pw2" ]]; then
+        unset pw1 pw2
+        echo -e "${RD}[-] Konfirmasi password tidak cocok. Backup dibatalkan.${NC}"
+        pause_enter
+        return
+    fi
+
+    local targets=() p
+    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/issue.net etc/cron.d/tunnel-auto-reboot; do
+        [[ -e "/${p}" ]] && targets+=("$p")
+    done
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        unset pw1 pw2
+        echo -e "${RD}[-] Tidak ada data tunnel yang ditemukan untuk dibackup.${NC}"
+        pause_enter
+        return
+    fi
+
+    local uid ts tz_tag fname out_dir out_file tmp_tar size_b size_h url dom
+    uid=$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 24)
+    ts=$(date +"%Y%m%d-%H%M%S")
+    tz_tag=$(backup_tz_tag)
+    fname="backup-${ts}-${tz_tag}.tar.gz"
+    out_dir="${BACKUP_WEB_DIR}/${uid}"
+    out_file="${out_dir}/${fname}"
+    tmp_tar=$(mktemp /tmp/tun-bak.XXXXXX.tar.gz)
+    chmod 600 "$tmp_tar"
+
     echo ""
-    read -rp "Pilih [0-2]: " BOPT
-    case "$BOPT" in
-        1)
-            tar -czf /root/backup-tunnel.tar.gz /etc/tunnel /usr/local/etc/xray /etc/openvpn /etc/haproxy 2>/dev/null
-            echo -e "${GR}[+] Backup tersimpan: /root/backup-tunnel.tar.gz${NC}"
-            pause_enter
-            ;;
-        2)
-            if [[ -f /root/backup-tunnel.tar.gz ]]; then
-                tar -xzf /root/backup-tunnel.tar.gz -C /
-                /usr/local/bin/ssh-mgr sync-iptables
-                menu_restart_all
-                echo -e "${GR}[+] Restore selesai!${NC}"
+    echo "[*] Mengarsipkan data tunnel (SSH, Xray, OpenVPN, Config, Usage)..."
+    local tar_rc=0
+    tar -C / -czf "$tmp_tar" "${targets[@]}" 2>/dev/null || tar_rc=$?
+    if (( tar_rc > 1 )) || [[ ! -s "$tmp_tar" ]] || ! tar -tzf "$tmp_tar" >/dev/null 2>&1; then
+        rm -f "$tmp_tar"
+        unset pw1 pw2
+        echo -e "${RD}[-] Gagal membuat arsip backup.${NC}"
+        pause_enter
+        return
+    fi
+
+    echo "[*] Mengenkripsi arsip dengan AES-256-CBC (PBKDF2)..."
+    mkdir -p "$out_dir"
+    chmod 755 "$out_dir"
+    if ! OPENSSL_PASS="$pw1" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+        -in "$tmp_tar" -out "$out_file" -pass env:OPENSSL_PASS 2>/dev/null; then
+        rm -f "$tmp_tar" "$out_file"
+        rmdir "$out_dir" 2>/dev/null || true
+        unset pw1 pw2
+        echo -e "${RD}[-] Gagal mengenkripsi file backup.${NC}"
+        pause_enter
+        return
+    fi
+    rm -f "$tmp_tar"
+    unset pw1 pw2
+    chmod 644 "$out_file"
+
+    size_b=$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)
+    size_h=$(fmt_bytes_human "$size_b")
+    url=$(backup_url_for "$uid" "$fname")
+    dom=$(get_domain)
+
+    echo ""
+    print_dbl
+    print_center "[ BACKUP BERHASIL DIBUAT ]" "$GR"
+    print_dbl
+    echo -e "  ${DIM}URL Backup :${NC}"
+    echo -e "  ${TH}${url}${NC}"
+    echo ""
+    echo -e "  ${DIM}File Lokal :${NC} ${WH}${out_file}${NC}"
+    echo -e "  ${DIM}Ukuran     :${NC} ${WH}${size_h}${NC}"
+    echo -e "  ${DIM}Waktu      :${NC} ${WH}$(date +"%Y-%m-%d %H:%M:%S %Z")${NC}"
+    echo -e "  ${DIM}Enkripsi   :${NC} ${GR}AES-256-CBC (PBKDF2 + Password Custom)${NC}"
+    if [[ -z "$dom" || "$dom" == "$MY_IP" || "$dom" == "yourdomain.com" ]]; then
+        echo -e "  ${YL}[!] Domain belum dipasang, URL memakai IP (HTTP).${NC}"
+    fi
+    print_sgl
+    echo -e "  ${WH}Cara Restore di VPS Lain:${NC}"
+    echo "  1. Buka menu -> [07] Backup & Restore -> [2] Restore Backup"
+    echo "  2. Masukkan URL Backup di atas + Password yang dibuat tadi"
+    echo "  3. Setelah selesai pindah, hapus backup lewat menu [4] demi keamanan."
+    print_dbl
+
+    local tg_conf="/etc/tunnel/tg-bot.conf" TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    # shellcheck disable=SC1090
+    [[ -f "$tg_conf" ]] && source "$tg_conf"
+    if [[ "${TG_ENABLED:-0}" -eq 1 && -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+        echo ""
+        read -rp "  Kirim link backup (tanpa password) ke Telegram? [y/N]: " SEND_TG
+        if [[ "$SEND_TG" =~ ^[Yy]$ ]]; then
+            local msg
+            msg="Backup Tunnel (${SCRIPT_NAME} / ${dom})
+Waktu : $(date +"%Y-%m-%d %H:%M:%S %Z")
+Ukuran: ${size_h}
+URL   : ${url}
+(Password tidak dikirim demi keamanan)"
+            if curl -fsS --max-time 8 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+                -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${msg}" >/dev/null 2>&1; then
+                echo -e "  ${GR}[+] Link backup terkirim ke Telegram.${NC}"
             else
-                echo -e "${RD}[-] File /root/backup-tunnel.tar.gz tidak ditemukan.${NC}"
+                echo -e "  ${YL}[!] Gagal mengirim ke Telegram.${NC}"
             fi
+        fi
+    fi
+    pause_enter
+}
+
+backup_restore() {
+    clear
+    print_dbl
+    print_center "[ RESTORE BACKUP (URL / FILE LOKAL) ]" "$TH"
+    print_dbl
+    echo -e "  ${DIM}Masukkan URL backup dari VPS asal (https://domain/backup/...)${NC}"
+    echo -e "  ${DIM}atau path file lokal (mis. /var/www/backup/... atau /root/backup-tunnel.tar.gz).${NC}"
+    print_sgl
+    local src=""
+    read -rp "  URL / Path File Backup : " src
+    src="${src#"${src%%[![:space:]]*}"}"
+    src="${src%"${src##*[![:space:]]}"}"
+    src="${src#\"}"; src="${src%\"}"
+    src="${src#\'}"; src="${src%\'}"
+    if [[ -z "$src" ]]; then
+        echo -e "${YL}[!] Input kosong, restore dibatalkan.${NC}"
+        pause_enter
+        return
+    fi
+
+    local tmpd dl_file dec_file stage_dir
+    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX)
+    chmod 700 "$tmpd"
+    dl_file="${tmpd}/download.bak"
+    dec_file="${tmpd}/archive.tar.gz"
+    stage_dir="${tmpd}/stage"
+    mkdir -p "$stage_dir"
+
+    if [[ "$src" =~ ^https?:// ]]; then
+        echo ""
+        echo "[*] Mengunduh file backup dari URL..."
+        local rc=0
+        curl -fSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || rc=$?
+        if [[ $rc -eq 60 ]]; then
+            echo -e "${YL}[!] Sertifikat SSL server asal tidak terverifikasi (self-signed).${NC}"
+            read -rp "  Lanjut unduh tanpa verifikasi SSL (-k)? [y/N]: " INSEC
+            if [[ "$INSEC" =~ ^[Yy]$ ]]; then
+                rc=0
+                curl -fkSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || rc=$?
+            fi
+        fi
+        if [[ $rc -ne 0 || ! -s "$dl_file" ]]; then
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] Gagal mengunduh backup dari URL (exit ${rc}). Cek URL/koneksi.${NC}"
             pause_enter
-            ;;
-        *) return ;;
-    esac
+            return
+        fi
+        echo -e "${GR}[+] File terunduh ($(fmt_bytes_human "$(stat -c '%s' "$dl_file" 2>/dev/null || echo 0)")).${NC}"
+    else
+        if [[ ! -f "$src" ]]; then
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] File lokal tidak ditemukan: ${src}${NC}"
+            pause_enter
+            return
+        fi
+        cp "$src" "$dl_file"
+    fi
+
+    local magic="" pw=""
+    magic=$(head -c 8 "$dl_file" 2>/dev/null | tr -d '\0' || true)
+    if [[ "$magic" == "Salted__" ]]; then
+        if ! command -v openssl >/dev/null 2>&1; then
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] openssl tidak tersedia untuk dekripsi.${NC}"
+            pause_enter
+            return
+        fi
+        read -rsp "  Masukkan Password Backup : " pw; echo ""
+        if [[ -z "$pw" ]]; then
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] Password kosong, restore dibatalkan.${NC}"
+            pause_enter
+            return
+        fi
+        echo "[*] Mendekripsi arsip backup..."
+        if ! OPENSSL_PASS="$pw" openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+            -in "$dl_file" -out "$dec_file" -pass env:OPENSSL_PASS 2>/dev/null; then
+            unset pw
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] Dekripsi gagal! Password salah atau file backup rusak.${NC}"
+            pause_enter
+            return
+        fi
+        unset pw
+        if ! gzip -t "$dec_file" 2>/dev/null || ! tar -tzf "$dec_file" >/dev/null 2>&1; then
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] Password salah atau isi arsip backup rusak.${NC}"
+            pause_enter
+            return
+        fi
+    elif gzip -t "$dl_file" 2>/dev/null && tar -tzf "$dl_file" >/dev/null 2>&1; then
+        echo -e "${YL}[!] File backup ini tidak terenkripsi (format lama).${NC}"
+        cp "$dl_file" "$dec_file"
+    else
+        rm -rf "$tmpd"
+        echo -e "${RD}[-] File bukan arsip backup yang valid (pastikan URL benar & bukan halaman error).${NC}"
+        pause_enter
+        return
+    fi
+
+    if tar -tzf "$dec_file" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/'; then
+        rm -rf "$tmpd"
+        echo -e "${RD}[-] Arsip backup mengandung path tidak aman, restore dibatalkan.${NC}"
+        pause_enter
+        return
+    fi
+
+    if ! tar -xzf "$dec_file" -C "$stage_dir" 2>/dev/null; then
+        rm -rf "$tmpd"
+        echo -e "${RD}[-] Gagal mengekstrak arsip backup.${NC}"
+        pause_enter
+        return
+    fi
+
+    if [[ ! -d "${stage_dir}/etc/tunnel" && ! -d "${stage_dir}/usr/local/etc/xray" ]]; then
+        rm -rf "$tmpd"
+        echo -e "${RD}[-] Isi arsip bukan backup tunneling (etc/tunnel & xray tidak ditemukan).${NC}"
+        pause_enter
+        return
+    fi
+
+    local bak_ssh=0 bak_xray=0 has_ovpn="Tidak"
+    [[ -f "${stage_dir}/etc/tunnel/ssh-accounts.db" ]] && bak_ssh=$(grep -c '[^[:space:]]' "${stage_dir}/etc/tunnel/ssh-accounts.db" 2>/dev/null || true)
+    [[ -f "${stage_dir}/usr/local/etc/xray/accounts.db" ]] && bak_xray=$(grep -c '[^[:space:]]' "${stage_dir}/usr/local/etc/xray/accounts.db" 2>/dev/null || true)
+    [[ "$bak_ssh" =~ ^[0-9]+$ ]] || bak_ssh=0
+    [[ "$bak_xray" =~ ^[0-9]+$ ]] || bak_xray=0
+    [[ -d "${stage_dir}/etc/openvpn" ]] && has_ovpn="Ya"
+
+    echo ""
+    print_sgl
+    echo -e "  ${GR}Arsip terverifikasi! Isi backup:${NC}"
+    echo -e "  • Akun SSH / OVPN : ${TH}${bak_ssh}${NC}"
+    echo -e "  • Akun Xray       : ${TH}${bak_xray}${NC}"
+    echo -e "  • Config OpenVPN  : ${WH}${has_ovpn}${NC}"
+    echo -e "  ${DIM}* Domain & SSL VPS tujuan tetap dipertahankan (aman untuk pindah VPS).${NC}"
+    print_sgl
+    read -rp "  Lanjut restore ke VPS ini? [y/N]: " CFM
+    if [[ ! "$CFM" =~ ^[Yy]$ ]]; then
+        rm -rf "$tmpd"
+        echo "Restore dibatalkan."
+        pause_enter
+        return
+    fi
+
+    echo "[*] Memulihkan file konfigurasi & database..."
+    local local_ver=""
+    [[ -f /etc/tunnel/versi ]] && local_ver=$(cat /etc/tunnel/versi 2>/dev/null || true)
+
+    if [[ -d "${stage_dir}/etc/tunnel" ]]; then
+        mkdir -p /etc/tunnel
+        cp -a "${stage_dir}/etc/tunnel/." /etc/tunnel/
+        [[ -n "$local_ver" ]] && printf '%s\n' "$local_ver" > /etc/tunnel/versi
+        if [[ -f "$CONF_FILE" ]]; then
+            sed -i 's|^ISP_CACHE=.*|ISP_CACHE=""|' "$CONF_FILE" 2>/dev/null || true
+        fi
+    fi
+    if [[ -d "${stage_dir}/usr/local/etc/xray" ]]; then
+        mkdir -p /usr/local/etc/xray
+        cp -a "${stage_dir}/usr/local/etc/xray/." /usr/local/etc/xray/
+        [[ -f /usr/local/etc/xray/config.json ]] && chmod 644 /usr/local/etc/xray/config.json
+    fi
+    if [[ -d "${stage_dir}/etc/openvpn" ]]; then
+        mkdir -p /etc/openvpn
+        cp -a "${stage_dir}/etc/openvpn/." /etc/openvpn/
+    fi
+    if [[ -f "${stage_dir}/etc/issue.net" ]]; then
+        cp -a "${stage_dir}/etc/issue.net" /etc/issue.net
+    fi
+    if [[ -f "${stage_dir}/etc/cron.d/tunnel-auto-reboot" ]]; then
+        cp -a "${stage_dir}/etc/cron.d/tunnel-auto-reboot" /etc/cron.d/tunnel-auto-reboot
+    fi
+    rm -rf "$tmpd"
+
+    # Reload config & sinkronkan akun SSH Linux + Xray + OpenVPN + iptables
+    # shellcheck disable=SC1090
+    [[ -f "$CONF_FILE" ]] && source "$CONF_FILE"
+    set_theme_colors
+    sync_autoclean_cron
+
+    echo "[*] Menyelaraskan akun SSH/OpenVPN ke sistem Linux..."
+    local synced_ssh=0
+    synced_ssh=$(restore_sync_ssh_users)
+
+    echo "[*] Menyelaraskan Xray, OpenVPN, dan iptables..."
+    /usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
+    /usr/local/bin/xray-mgr sync-block >/dev/null 2>&1 || true
+    /usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true
+    /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+    apply_idle_disconnect >/dev/null 2>&1 || true
+    apply_low_ram_mode >/dev/null 2>&1 || true
+    menu_restart_all
+
+    echo ""
+    echo -e "${GR}[+] Restore selesai! (${synced_ssh} akun SSH & ${bak_xray} akun Xray dipulihkan)${NC}"
+    pause_enter
+}
+
+backup_list() {
+    clear
+    print_dbl
+    print_center "[ DAFTAR LINK BACKUP TERSIMPAN ]" "$TH"
+    print_dbl
+    local files=() f
+    if [[ -d "$BACKUP_WEB_DIR" ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && files+=("$f")
+        done < <(find "$BACKUP_WEB_DIR" -mindepth 2 -maxdepth 2 -type f -name '*.tar.gz' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+    fi
+    if [[ ${#files[@]} -eq 0 ]]; then
+        echo "  Belum ada file backup tersimpan di ${BACKUP_WEB_DIR}."
+    else
+        local i=1 uid fname sz_h url
+        for f in "${files[@]}"; do
+            fname=$(basename "$f")
+            uid=$(basename "$(dirname "$f")")
+            sz_h=$(fmt_bytes_human "$(stat -c '%s' "$f" 2>/dev/null || echo 0)")
+            url=$(backup_url_for "$uid" "$fname")
+            echo -e "  ${TH}[${i}]${NC} ${WH}${fname}${NC} ${DIM}(${sz_h})${NC}"
+            echo -e "      ${GR}${url}${NC}"
+            i=$((i + 1))
+        done
+    fi
+    print_dbl
+    pause_enter
+}
+
+backup_delete() {
+    clear
+    print_dbl
+    print_center "[ HAPUS FILE BACKUP ]" "$RD"
+    print_dbl
+    local files=() f
+    if [[ -d "$BACKUP_WEB_DIR" ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && files+=("$f")
+        done < <(find "$BACKUP_WEB_DIR" -mindepth 2 -maxdepth 2 -type f -name '*.tar.gz' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+    fi
+    if [[ ${#files[@]} -eq 0 ]]; then
+        echo "  Tidak ada file backup yang tersimpan."
+        pause_enter
+        return
+    fi
+    local i=1 uid fname sz_h
+    for f in "${files[@]}"; do
+        fname=$(basename "$f")
+        uid=$(basename "$(dirname "$f")")
+        sz_h=$(fmt_bytes_human "$(stat -c '%s' "$f" 2>/dev/null || echo 0)")
+        echo -e "  ${TH}[${i}]${NC} ${WH}${fname}${NC} ${DIM}(${sz_h})  UID: ${uid}${NC}"
+        i=$((i + 1))
+    done
+    print_sgl
+    echo "  Ketik nomor [1-${#files[@]}], 'all' untuk hapus semua, atau '0' batal."
+    local DOPT=""
+    read -rp "  Pilih : " DOPT
+    if [[ "$DOPT" == "all" || "$DOPT" == "ALL" ]]; then
+        read -rp "  Yakin hapus SEMUA file backup? [y/N]: " YALL
+        if [[ "$YALL" =~ ^[Yy]$ ]]; then
+            find "$BACKUP_WEB_DIR" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
+            echo -e "${GR}[+] Semua file backup berhasil dihapus.${NC}"
+        fi
+    elif [[ "$DOPT" =~ ^[0-9]+$ && "$DOPT" -ge 1 && "$DOPT" -le ${#files[@]} ]]; then
+        local tgt="${files[$((DOPT - 1))]}"
+        rm -rf "$(dirname "$tgt")"
+        echo -e "${GR}[+] Backup $(basename "$tgt") berhasil dihapus.${NC}"
+    fi
+    pause_enter
+}
+
+menu_backup() {
+    while true; do
+        clear
+        local cnt=0 dom
+        if [[ -d "$BACKUP_WEB_DIR" ]]; then
+            cnt=$(find "$BACKUP_WEB_DIR" -mindepth 2 -maxdepth 2 -type f -name '*.tar.gz' 2>/dev/null | wc -l || echo 0)
+        fi
+        dom=$(get_domain)
+        ui_box_top
+        ui_row_center 16 "${TH}BACKUP & RESTORE${NC}"
+        ui_section "INFO"
+        ui_info_row "Domain"  "$dom"                   "$TH"
+        ui_info_row "Tersimp" "${cnt} file backup"     "$WH"
+        ui_info_row "Format"  "URL + Enkripsi AES-256" "$GR"
+        ui_section "MENU"
+        ui_menu_row "01" "Buat Backup (URL + Password)"
+        ui_menu_row "02" "Restore Backup (URL / File + Password)"
+        ui_menu_row "03" "Daftar Link Backup Tersimpan"
+        ui_menu_row "04" "Hapus File Backup"
+        ui_box_mid
+        ui_row_center 21 "${TH}[0]${NC} ${WH}Back to Main Menu${NC}"
+        ui_box_bot
+        echo ""
+        printf "  %b›%b %bSelect option [1-4, 0]%b : " "$TH" "$NC" "$WH" "$NC"
+        read -r BOPT
+        case "$BOPT" in
+            1|01) backup_create ;;
+            2|02) backup_restore ;;
+            3|03) backup_list ;;
+            4|04) backup_delete ;;
+            0|00|x|X|"") return ;;
+            *) echo -e "  ${RD}Pilihan tidak valid.${NC}"; sleep 1 ;;
+        esac
+    done
 }
 
 menu_update() {

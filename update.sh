@@ -11,7 +11,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1 || true
 apt-get install -y jq socat cron util-linux procps iproute2 iptables ethtool >/dev/null 2>&1 || true
 
-mkdir -p /usr/local/lib /etc/tunnel/usage /var/log/xray
+mkdir -p /usr/local/lib /etc/tunnel/usage /var/log/xray /var/www/backup
+chmod 711 /var/www/backup
 cp "$D/menu/tunnel-lib"  /usr/local/lib/tunnel-lib
 cp "$D/menu/ssh-mgr"     /usr/local/bin/ssh-mgr
 cp "$D/menu/xray-mgr"    /usr/local/bin/xray-mgr
@@ -54,16 +55,19 @@ HAPEOF
     fi
 fi
 
-# Perbarui Nginx tunneling untuk /ovpn, /ss-ws, /ss-grpc tanpa menimpa domain custom
+# Perbarui Nginx tunneling untuk /ovpn, /ss-ws, /ss-grpc, /backup/ tanpa menimpa domain custom
 NGX_CFG=/etc/nginx/sites-available/tunneling
-if [[ -f "$NGX_CFG" ]] && { ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q 'location = /ss-ws' "$NGX_CFG" || ! grep -q '/ss-grpc' "$NGX_CFG"; }; then
+BAK_LOC_CNT=0
+[[ -f "$NGX_CFG" ]] && BAK_LOC_CNT=$(grep -c 'location \^~ /backup/' "$NGX_CFG" 2>/dev/null || true)
+[[ "$BAK_LOC_CNT" =~ ^[0-9]+$ ]] || BAK_LOC_CNT=0
+if [[ -f "$NGX_CFG" ]] && { ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q 'location = /ss-ws' "$NGX_CFG" || ! grep -q '/ss-grpc' "$NGX_CFG" || [[ "$BAK_LOC_CNT" -lt 3 ]]; }; then
     CUR_DOMAIN=$(grep -oP 'server_name\s+\K[^;\s_]+' "$NGX_CFG" 2>/dev/null | head -n1 || true)
     [[ -z "$CUR_DOMAIN" ]] && CUR_DOMAIN="yourdomain.com"
     cp "$NGX_CFG" "${NGX_CFG}.bak"
     sed "s/__DOMAIN__/${CUR_DOMAIN}/g" "$D/config/nginx-tunneling.conf" > "$NGX_CFG"
     if nginx -t >/dev/null 2>&1; then
         systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
-        echo "[+] Nginx diperbarui (/ovpn, /ss-ws, /ss-grpc) dengan domain: ${CUR_DOMAIN}"
+        echo "[+] Nginx diperbarui (/ovpn, /ss-ws, /ss-grpc, /backup/) dengan domain: ${CUR_DOMAIN}"
     else
         mv "${NGX_CFG}.bak" "$NGX_CFG"
         echo "[!] Gagal validasi Nginx; config lama dipertahankan."

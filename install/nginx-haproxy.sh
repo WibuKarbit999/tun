@@ -13,7 +13,8 @@ if [[ ! -x /root/.acme.sh/acme.sh ]]; then
 fi
 [[ -x /root/.acme.sh/acme.sh ]] && /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt > /dev/null 2>&1 || true
 
-mkdir -p /etc/nginx/ssl /etc/haproxy /var/www/html
+mkdir -p /etc/nginx/ssl /etc/haproxy /var/www/html /var/www/backup
+chmod 711 /var/www/backup
 DOMAIN="yourdomain.com"
 LE_DIR=$(find /etc/letsencrypt/live -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -n1 || true)
 if [[ -f /etc/haproxy/fullchain.pem && -f /etc/haproxy/privkey.pem ]]; then
