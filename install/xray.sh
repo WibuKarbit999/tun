@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-echo -e "${YELLOW}[7/7] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install > /dev/null 2>&1
+echo -e "${YELLOW}[6/6] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
+command -v unzip >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y unzip >/dev/null 2>&1 || true
+XRAY_INST_LOG=$(mktemp /tmp/xray-inst.XXXXXX)
+if ! bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >"$XRAY_INST_LOG" 2>&1; then
+    echo -e "${RED}[-] Gagal install Xray-Core:${NC}"
+    tail -n 20 "$XRAY_INST_LOG" || true
+    rm -f "$XRAY_INST_LOG"
+    exit 1
+fi
+rm -f "$XRAY_INST_LOG"
 
 mkdir -p /var/log/xray
 touch /var/log/xray/access.log
@@ -15,7 +24,8 @@ chmod 644 /var/log/xray/access.log
 chown -R "${XRAY_U}:${XRAY_G}" /var/log/xray 2>/dev/null || true
 
 DEFAULT_UUID=$(xray uuid)
-SS_PASS=$(cat /proc/sys/kernel/random/uuid | tr -d '-' | head -c 16)
+SS_PASS=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+SS_PASS="${SS_PASS:0:16}"
 cat <<EOF > /usr/local/etc/xray/config.json
 {
   "log": { "loglevel": "warning", "access": "/var/log/xray/access.log" },
@@ -54,6 +64,7 @@ cat <<'EOF' > /etc/systemd/system/xray.service.d/20-ratelimit.conf
 StartLimitIntervalSec=0
 EOF
 systemctl daemon-reload
+systemctl enable xray >/dev/null 2>&1 || true
 systemctl reset-failed xray 2>/dev/null || true
 systemctl restart xray
 

@@ -5,7 +5,7 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 YELLOW="${YELLOW:-\033[0;33m}"
 NC="${NC:-\033[0m}"
 
-echo -e "${YELLOW}[5/7] Setup OpenVPN-WS (2083) & OHP Server (SSH :8181, OpenVPN :8383)...${NC}"
+echo -e "${YELLOW}[5/6] Setup OpenVPN-WS (2083) & OHP Server (SSH :8181, OpenVPN :8383)...${NC}"
 
 cp "${REPO_DIR}/sshws/ohp-handler" /usr/local/bin/ohp-handler
 cp "${REPO_DIR}/sshws/ovpn-ws" /usr/local/bin/ovpn-ws

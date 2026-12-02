@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[4/7] Setup OpenVPN (UDP/TCP/SSL/WS-SSL PAM)...${NC}"
+echo -e "${YELLOW}[4/6] Setup OpenVPN (UDP/TCP/SSL/WS-SSL PAM)...${NC}"
 mkdir -p /etc/openvpn/easy-rsa /var/log/openvpn /etc/openvpn/server
 if [[ ! -f /etc/openvpn/server/ca.crt || ! -f /etc/openvpn/server/ta.key ]]; then
-    cp -r /usr/share/easy-rsa/* /etc/openvpn/easy-rsa/
+    rm -rf /etc/openvpn/easy-rsa/pki /etc/openvpn/easy-rsa/vars
+    cp -rf /usr/share/easy-rsa/* /etc/openvpn/easy-rsa/
     cd /etc/openvpn/easy-rsa
-    ./easyrsa init-pki 2>/dev/null
-    printf "set_var EASYRSA_BATCH 1\nset_var EASYRSA_REQ_CN vpnserver\n" >> vars
-    ./easyrsa --batch build-ca nopass 2>/dev/null
-    ./easyrsa --batch build-server-full server nopass 2>/dev/null
-    ./easyrsa gen-dh 2>/dev/null
-    openvpn --genkey --secret /etc/openvpn/ta.key 2>/dev/null || openvpn --genkey secret /etc/openvpn/ta.key 2>/dev/null
+    rm -f vars
+    EASYRSA_BATCH=1 EASYRSA_REQ_CN=vpnserver ./easyrsa --batch init-pki >/dev/null
+    EASYRSA_BATCH=1 EASYRSA_REQ_CN=vpnserver ./easyrsa --batch build-ca nopass >/dev/null
+    EASYRSA_BATCH=1 EASYRSA_REQ_CN=vpnserver ./easyrsa --batch build-server-full server nopass >/dev/null
+    EASYRSA_BATCH=1 ./easyrsa --batch gen-dh >/dev/null
+    openvpn --genkey --secret /etc/openvpn/ta.key 2>/dev/null || openvpn --genkey secret /etc/openvpn/ta.key
     cp pki/ca.crt pki/issued/server.crt pki/private/server.key pki/dh.pem /etc/openvpn/server/
     cp /etc/openvpn/ta.key /etc/openvpn/server/
 fi
 
 OVPN_PAM="/usr/lib/openvpn/openvpn-plugin-auth-pam.so"
 if [[ ! -f "$OVPN_PAM" ]]; then
-    OVPN_PAM=$(find /usr/lib /usr/lib64 -name 'openvpn-plugin-auth-pam.so' 2>/dev/null | head -n1 || echo "/usr/lib/openvpn/openvpn-plugin-auth-pam.so")
+    OVPN_PAM=$(find /usr/lib /usr/lib64 -name 'openvpn-plugin-auth-pam.so' 2>/dev/null | head -n1 || true)
+    [[ -z "$OVPN_PAM" ]] && OVPN_PAM="/usr/lib/openvpn/openvpn-plugin-auth-pam.so"
 fi
 
 # OpenVPN 2.5/2.6 (Ubuntu 22/24/26, Debian 12/13) membutuhkan data-ciphers agar AES-256-CBC tetap kompatibel
 OVPN_CIPHER_EXTRA=""
-OVPN_VER=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}' || echo "2.4")
+OVPN_VER=$( (openvpn --version 2>/dev/null || true) | awk 'NR==1{print $2}' )
+[[ -z "$OVPN_VER" ]] && OVPN_VER="2.4"
 if [[ "$(printf '%s\n2.5\n' "$OVPN_VER" | sort -V | head -n1)" == "2.5" ]]; then
     OVPN_CIPHER_EXTRA=$'data-ciphers AES-256-GCM:AES-128-GCM:AES-256-CBC\ndata-ciphers-fallback AES-256-CBC'
 fi
@@ -92,11 +95,11 @@ iptables -t nat -C POSTROUTING -s 10.9.0.0/24 -o "$DEFAULT_IFACE" -j MASQUERADE 
     iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -o "$DEFAULT_IFACE" -j MASQUERADE 2>/dev/null || true
 iptables -t nat -C POSTROUTING -s 10.9.1.0/24 -o "$DEFAULT_IFACE" -j MASQUERADE 2>/dev/null || \
     iptables -t nat -A POSTROUTING -s 10.9.1.0/24 -o "$DEFAULT_IFACE" -j MASQUERADE 2>/dev/null || true
-systemctl enable --now openvpn@server > /dev/null 2>&1
-systemctl enable --now openvpn@tcp > /dev/null 2>&1
+systemctl enable --now openvpn@server >/dev/null 2>&1 || true
+systemctl enable --now openvpn@tcp >/dev/null 2>&1 || true
 
 DOMAIN=$(grep -oP 'server_name\s+\K[^;\s_]+' /etc/nginx/sites-available/tunneling 2>/dev/null | head -n1 || true)
-[[ "$DOMAIN" == "yourdomain.com" || -z "$DOMAIN" ]] && DOMAIN="$MY_IP"
+[[ "$DOMAIN" == "yourdomain.com" || -z "$DOMAIN" ]] && DOMAIN="${MY_IP:-127.0.0.1}"
 
 write_ovpn_client() {
     local out="$1" proto="$2" port="$3" extra="${4:-}"

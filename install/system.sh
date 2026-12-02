@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[1/7] Optimasi Kernel (BBR), Dependencies & OpenSSH...${NC}"
+echo -e "${YELLOW}[1/6] Optimasi Kernel (BBR), Dependencies & OpenSSH...${NC}"
 cat <<'EOF' > /etc/sysctl.d/99-tunnel.conf
 net.ipv4.ip_forward=1
 net.core.default_qdisc=fq
@@ -22,7 +22,7 @@ apt-get upgrade "${APT_OPTS[@]}"
 
 # Semua paket yang dipakai script (installer, menu, ssh-mgr, xray-mgr, limit-guard)
 apt-get install "${APT_OPTS[@]}" \
-    curl wget git ca-certificates openssl \
+    curl wget git ca-certificates openssl unzip \
     jq socat cron util-linux procps iproute2 iptables ethtool \
     netfilter-persistent iptables-persistent \
     openvpn easy-rsa vnstat \
