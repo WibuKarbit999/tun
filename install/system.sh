@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[1/6] Optimasi Kernel (BBR), Dependencies & OpenSSH...${NC}"
 cat <<'EOF' > /etc/sysctl.d/99-tunnel.conf
 net.ipv4.ip_forward=1
 net.core.default_qdisc=fq

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[3/6] Setup ssh-ws, acme.sh, Nginx & HAProxy (:80 / :443 / :990)...${NC}"
 cp "${REPO_DIR}/sshws/ssh-ws" /usr/local/bin/ssh-ws
 chmod +x /usr/local/bin/ssh-ws
 cp "${REPO_DIR}/sshws/ssh-ws.service" /etc/systemd/system/ssh-ws.service

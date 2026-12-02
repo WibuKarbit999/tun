@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[4/6] Setup OpenVPN (UDP/TCP/SSL/WS-SSL PAM)...${NC}"
 mkdir -p /etc/openvpn/easy-rsa /var/log/openvpn /etc/openvpn/server
 if [[ ! -f /etc/openvpn/server/ca.crt || ! -f /etc/openvpn/server/ta.key ]]; then
     rm -rf /etc/openvpn/easy-rsa/pki /etc/openvpn/easy-rsa/vars

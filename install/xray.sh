@@ -2,7 +2,6 @@
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-echo -e "${YELLOW}[6/6] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
 command -v unzip >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y unzip >/dev/null 2>&1 || true
 XRAY_INST_LOG=$(mktemp /tmp/xray-inst.XXXXXX)
 if ! bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >"$XRAY_INST_LOG" 2>&1; then

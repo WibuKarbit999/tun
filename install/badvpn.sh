@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[2/6] Setup BadVPN UDPGW (7100, 7200, 7300)...${NC}"
 if [[ ! -f /usr/local/bin/badvpn-udpgw ]]; then
     cd /tmp
     rm -rf /tmp/badvpn 2>/dev/null || true
