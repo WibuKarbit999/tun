@@ -20,6 +20,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1 || true
 apt-get install -y jq socat cron util-linux procps iproute2 iptables ethtool >/dev/null 2>&1 || true
+[[ -f "$D/install/gotop.sh" ]] && bash "$D/install/gotop.sh" || true
 
 mkdir -p /usr/local/lib /usr/local/lib/tunnel-plus /etc/tunnel/usage /var/log/xray /var/www/backup
 chmod 711 /var/www/backup

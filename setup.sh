@@ -95,6 +95,7 @@ echo -e "  Versi     : ${YELLOW}$(cat "${REPO_DIR}/versi" 2>/dev/null || echo 1.
 echo ""
 
 bash "${REPO_DIR}/install/system.sh"
+bash "${REPO_DIR}/install/gotop.sh" || true
 bash "${REPO_DIR}/install/badvpn.sh"
 bash "${REPO_DIR}/install/nginx-haproxy.sh"
 bash "${REPO_DIR}/install/vpn.sh"

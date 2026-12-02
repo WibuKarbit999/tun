@@ -1952,6 +1952,10 @@ feature_monitoring_bw() {
 }
 
 feature_monitoring_sys() {
+    if command -v gotop >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
+        gotop -l minimal || true
+        return
+    fi
     clear
     print_dbl
     print_center "[ MONITORING SYSTEM ]" "$TH"
