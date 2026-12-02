@@ -827,6 +827,16 @@ menu_xray() {
 # =====================================================================
 # OTHER MENUS (DOMAIN, WARNA, BUG, BOT, SCRIPT NAME, BACKUP, FEATURES)
 # =====================================================================
+ensure_acme_account() {
+    local dom="$1" ac="/root/.acme.sh/account.conf" mail="admin@${dom}"
+    if [[ -f "$ac" ]] && grep -qE 'ACCOUNT_EMAIL=.*localhost' "$ac" 2>/dev/null; then
+        sed -i '/^ACCOUNT_EMAIL=/d' "$ac"
+    fi
+    if [[ ! -f "$ac" ]] || ! grep -q '^ACCOUNT_EMAIL=' "$ac" 2>/dev/null; then
+        /root/.acme.sh/acme.sh --register-account -m "$mail" --server letsencrypt >/dev/null 2>&1 || true
+    fi
+}
+
 menu_domain() {
     clear
     print_dbl
@@ -867,6 +877,7 @@ menu_domain() {
     if [[ -x /root/.acme.sh/acme.sh ]]; then
         echo "[*] Menerbitkan sertifikat SSL Let's Encrypt via acme.sh untuk $NEWDOMAIN..."
         mkdir -p /var/www/html /etc/haproxy
+        ensure_acme_account "$NEWDOMAIN"
         if /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$NEWDOMAIN" -w /var/www/html --force; then
             /root/.acme.sh/acme.sh --install-cert -d "$NEWDOMAIN" \
                 --fullchain-file /etc/haproxy/fullchain.pem \
@@ -2370,6 +2381,8 @@ feature_fix_domain() {
     fi
     if [[ -x /root/.acme.sh/acme.sh ]]; then
         echo "[*] Memperbarui pemasangan SSL untuk ${dom}..."
+        mkdir -p /var/www/html /etc/haproxy
+        ensure_acme_account "$dom"
         /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$dom" -w /var/www/html --force || true
         /root/.acme.sh/acme.sh --install-cert -d "$dom" \
             --fullchain-file /etc/haproxy/fullchain.pem \

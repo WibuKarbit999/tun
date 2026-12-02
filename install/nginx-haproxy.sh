@@ -9,7 +9,7 @@ systemctl daemon-reload
 systemctl enable --now ssh-ws
 
 if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://get.acme.sh | sh -s email=admin@localhost > /dev/null 2>&1 || true
+    curl -fsSL https://get.acme.sh | sh > /dev/null 2>&1 || true
 fi
 [[ -x /root/.acme.sh/acme.sh ]] && /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt > /dev/null 2>&1 || true
 
