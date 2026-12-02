@@ -150,9 +150,25 @@ download_binary() {
 gen_keys() {
     mkdir -p "$CONF_DIR"
     rm -f "$PRIV_KEY" "$PUB_KEY"
-    "$BIN_PATH" -gen-key -privkey-file "$PRIV_KEY" -pubkey-file "$PUB_KEY" >/dev/null 2>&1
+    if ! "$BIN_PATH" -gen-key -privkey-file "$PRIV_KEY" -pubkey-file "$PUB_KEY" >/dev/null; then
+        echo "[-] Gagal generate pasangan kunci SlowDNS (dnstt-server -gen-key)."
+        return 1
+    fi
+    if [[ ! -s "$PRIV_KEY" || ! -s "$PUB_KEY" ]]; then
+        echo "[-] File kunci SlowDNS kosong setelah generate."
+        return 1
+    fi
     chmod 600 "$PRIV_KEY"
     chmod 644 "$PUB_KEY"
+}
+
+cmd_ensure_key() {
+    load_conf
+    [[ -x "$BIN_PATH" && -f "$CONF_FILE" ]] || return 1
+    if [[ ! -s "$PRIV_KEY" || ! -s "$PUB_KEY" ]]; then
+        gen_keys
+        systemctl restart slowdns >/dev/null 2>&1 || true
+    fi
 }
 
 cmd_install() {
@@ -174,7 +190,7 @@ cmd_install() {
     SLOWDNS_NS="$ns"
     SLOWDNS_DNS="$dns"
     mkdir -p "$CONF_DIR"
-    if [[ ! -f "$PRIV_KEY" || ! -f "$PUB_KEY" ]]; then
+    if [[ ! -s "$PRIV_KEY" || ! -s "$PUB_KEY" ]]; then
         echo "[*] Membuat pasangan kunci Ed25519 (PubKey & PrivKey)..."
         gen_keys
     fi
@@ -302,11 +318,12 @@ case "${1:-status}" in
     change-ns)  cmd_change_ns "${2:-}" ;;
     change-dns) cmd_change_dns "${2:-}" ;;
     regen-key)  cmd_regen_key ;;
+    ensure-key) cmd_ensure_key ;;
     restart)    cmd_restart ;;
     status)     cmd_status ;;
     info)       cmd_info ;;
     *)
-        echo "Usage: $(basename "$0") <install [ns] [dns]|uninstall|change-ns <ns>|change-dns <dns>|regen-key|restart|status|info>"
+        echo "Usage: $(basename "$0") <install [ns] [dns]|uninstall|change-ns <ns>|change-dns <dns>|regen-key|ensure-key|restart|status|info>"
         exit 1
         ;;
 esac

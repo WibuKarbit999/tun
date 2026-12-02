@@ -405,9 +405,7 @@ cmd_login_counts() {
 print_detail() {
     local user="$1" pass="$2" dur="$3" exp_str="$4" lip="$5" qgb="$6" st="$7" lu="${8:-0}"
     local ip domain lip_lbl q_lbl used st_lbl="$st" bug="${BUG_HOST:-Masukan_Bug}" sname="${SCRIPT_NAME:-$CLIENT_NAME}"
-    local dbl="════════════════════════════════════════════════"
-    local sgl="────────────────────────────────────────────────"
-    local hdr="[ SSH OPENVPN ]" ftr="SCRIPT BY ${sname}" hpad fpad acc_file="/var/www/html/ssh-${user}.txt"
+    local acc_file="/var/www/html/ssh-${user}.txt"
     ip=$(get_ip); domain=$(get_host)
     used=$(fmt_used "$(get_bytes "ssh_${user}")")
     lip_lbl=$([[ "$lip" -eq 0 ]] && echo "Unlimited" || echo "${lip}")
@@ -415,68 +413,76 @@ print_detail() {
     if [[ "$st" == "LOCKED_IP" && "$lu" -gt 0 ]]; then
         st_lbl="LOCKED_IP (buka dalam $(fmt_remaining $((lu - $(date +%s)))))"
     fi
-    hpad=$(( (48 - ${#hdr}) / 2 )); (( hpad < 0 )) && hpad=0
-    fpad=$(( (48 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
 
     local has_udp=0 has_sdns=0 sd_ns="" sd_dns="1.1.1.1" sd_pub=""
+    local sd_bin="${SDNS_BIN:-/usr/local/bin/dnstt-server}"
+    local sd_conf="${SDNS_CONF:-/etc/slowdns/slowdns.conf}"
+    local sd_pub_f="${SDNS_PUB:-/etc/slowdns/server.pub}"
     if [[ -x "${UDP_BIN:-/usr/local/bin/udp-custom}" && -f "${UDP_UNIT:-/etc/systemd/system/udp-custom.service}" ]]; then
         has_udp=1
     fi
-    if [[ -x "${SDNS_BIN:-/usr/local/bin/dnstt-server}" && -f "${SDNS_CONF:-/etc/slowdns/slowdns.conf}" && -f "${SDNS_PUB:-/etc/slowdns/server.pub}" ]]; then
+    if [[ -x "$sd_bin" && -f "$sd_conf" ]]; then
+        if [[ ! -s "$sd_pub_f" && -x /usr/local/lib/tunnel-plus/slowdns.sh ]]; then
+            /usr/local/lib/tunnel-plus/slowdns.sh ensure-key >/dev/null 2>&1 || true
+        fi
         has_sdns=1
-        sd_ns=$(awk -F= '/^SLOWDNS_NS=/{gsub(/^"|"$/,"",$2); print $2; exit}' "${SDNS_CONF:-/etc/slowdns/slowdns.conf}" 2>/dev/null || true)
-        sd_dns=$(awk -F= '/^SLOWDNS_DNS=/{gsub(/^"|"$/,"",$2); print $2; exit}' "${SDNS_CONF:-/etc/slowdns/slowdns.conf}" 2>/dev/null || true)
-        sd_pub=$(tr -d '\r\n' < "${SDNS_PUB:-/etc/slowdns/server.pub}" 2>/dev/null || true)
+        sd_ns=$(awk -F= '/^SLOWDNS_NS=/{gsub(/^"|"$/,"",$2); print $2; exit}' "$sd_conf" 2>/dev/null || true)
+        sd_dns=$(awk -F= '/^SLOWDNS_DNS=/{gsub(/^"|"$/,"",$2); print $2; exit}' "$sd_conf" 2>/dev/null || true)
+        [[ -s "$sd_pub_f" ]] && sd_pub=$(tr -d '\r\n' < "$sd_pub_f" 2>/dev/null || true)
         sd_dns="${sd_dns:-1.1.1.1}"
     fi
 
     local out
     out=$(
-        echo " ${dbl}"
-        printf " %*s%s\n" "$hpad" "" "$hdr"
-        echo " ${dbl}"
-        echo " Remark   : ${user}"
-        echo " Password : ${pass}"
-        echo " Limit IP : ${lip_lbl}"
-        echo " Quota    : ${q_lbl}"
-        echo " Status   : ${st_lbl}"
-        echo " Domain   : ${domain}"
-        echo " Host IP  : ${ip}"
-        echo " Port WS  : 80,2082"
-        echo " Port Tls : 443"
-        echo " OpenSSH  : 22,109,143,442"
+        echo "┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+        printf "┃  %-44s┃\n" "SSH & OPENVPN ACCOUNT"
+        echo "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
+        echo "  Username   : ${user}"
+        echo "  Password   : ${pass}"
+        echo "  Status     : ${st_lbl}"
+        echo "  Limit IP   : ${lip_lbl}"
+        echo "  Quota      : ${q_lbl}"
+        echo "  Expired    : ${dur} (${exp_str})"
+        echo ""
+        echo "  ▸ SERVER & PORTS"
+        echo "  Host       : ${domain}"
+        echo "  IP         : ${ip}"
+        echo "  OpenSSH    : 22, 109, 143, 442"
+        echo "  WS / TLS   : 80, 443"
+        echo "  OHP        : 8181 (SSH) • 8383 (OVPN)"
+        echo "  BadVPN     : 7100, 7200, 7300"
+        echo "  OpenVPN    : 1194 (UDP/TCP) • 990 (SSL) • 443 (/ovpn)"
         if [[ $has_udp -eq 1 ]]; then
-            echo " SSH UDP  : 36712 (UDP Custom)"
+            echo "  UDP Custom : 1-65535"
         fi
-        echo " OHP SSH  : 8181 | OHP OVPN : 8383"
-        echo " BadVPN   : 7100,7200,7300"
-        echo " Ovpn UDP : 1194 | TCP : 1194"
-        echo " Ovpn SSL : 990  | WS-SSL : 443 (/ovpn)"
-        echo " ${sgl}"
-        echo " Port 80     : ${domain}:80@${user}:${pass}"
-        echo " Port 443    : ${domain}:443@${user}:${pass}"
+        echo ""
+        echo "  ▸ QUICK FORMAT"
+        echo "  HTTP (80)  : ${domain}:80@${user}:${pass}"
+        echo "  TLS  (443) : ${domain}:443@${user}:${pass}"
         if [[ $has_udp -eq 1 ]]; then
-            echo " SSH UDP     : ${domain}:1-65535@${user}:${pass}"
+            echo "  UDP Custom : ${domain}:1-65535@${user}:${pass}"
         fi
         if [[ $has_sdns -eq 1 ]]; then
-            echo " ${sgl}"
-            echo " SlowDNS   : 53 / 5300 (HTTP Custom & 1ftTunnel)"
-            echo " NS Domain : ${sd_ns:-belum diatur}"
-            echo " PubKey    : ${sd_pub:-belum tersedia}"
-            echo " DNS       : ${sd_dns}"
+            echo ""
+            echo "  ▸ SLOWDNS"
+            echo "  Port       : 53 / 5300"
+            echo "  NS Domain  : ${sd_ns:-belum diatur}"
+            echo "  PubKey     : ${sd_pub:-belum tersedia}"
+            echo "  DNS        : ${sd_dns}"
         fi
-        echo " ${sgl}"
-        echo " Payload WS    : GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
-        echo " ${sgl}"
-        echo " Payload Tls   : GET wss://${domain}/ HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
-        echo " ${sgl}"
-        echo " Payload Hnced : HEAD / HTTP/1.1[crlf]Host: ${bug}[crlf][crlf]PATCH / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf][split]HTTP/ 1[crlf][crlf]"
-        echo " ${sgl}"
-        echo " Expiry in  : ${dur} (${exp_str})"
-        echo " ${sgl}"
-        echo " ${dbl}"
-        printf " %*s%s\n" "$fpad" "" "$ftr"
-        echo " ${dbl}"
+        echo ""
+        echo "  ▸ PAYLOAD"
+        echo "  [WS]"
+        echo "  GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
+        echo ""
+        echo "  [TLS]"
+        echo "  GET wss://${domain}/ HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
+        echo ""
+        echo "  [Enhanced]"
+        echo "  HEAD / HTTP/1.1[crlf]Host: ${bug}[crlf][crlf]PATCH / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf][split]HTTP/ 1[crlf][crlf]"
+        echo ""
+        echo "────────────────────────────────────────────────"
+        echo "  Powered by ${sname}"
     )
     printf '%s\n' "$out"
     if [[ -d /var/www/html && -w /var/www/html ]]; then
