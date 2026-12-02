@@ -13,21 +13,33 @@ export NC='\033[0m'
 
 [[ $EUID -ne 0 ]] && echo -e "${RED}Wajib dijalankan sebagai root!${NC}" && exit 1
 
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLONED_TMP=0
 if [[ -f "${SCRIPT_DIR}/install/system.sh" ]]; then
     export REPO_DIR="$SCRIPT_DIR"
 else
     export REPO_DIR="/tmp/tun-install"
+    CLONED_TMP=1
     rm -rf "$REPO_DIR" 2>/dev/null || find "$REPO_DIR" -depth -delete 2>/dev/null || true
+    echo -e "${YELLOW}[0/6] Menyiapkan paket awal & mengunduh installer...${NC}"
     apt-get update -y >/dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y git curl >/dev/null 2>&1
+    apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        git curl ca-certificates iproute2 >/dev/null 2>&1
     git clone --depth 1 https://github.com/WibuKarbit999/tun.git "$REPO_DIR"
 fi
+cleanup_tmp_repo() {
+    [[ "$CLONED_TMP" -eq 1 && -d "$REPO_DIR" ]] && rm -rf "$REPO_DIR" 2>/dev/null || true
+}
+trap cleanup_tmp_repo EXIT
 
 export MY_IP
-MY_IP=$(curl -s4 --max-time 5 icanhazip.com || curl -s4 --max-time 5 ifconfig.me)
+MY_IP=$(curl -s4 --max-time 5 icanhazip.com 2>/dev/null || curl -s4 --max-time 5 ifconfig.me 2>/dev/null || ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1 || true)
+[[ -z "$MY_IP" ]] && MY_IP="127.0.0.1"
 export DEFAULT_IFACE
-DEFAULT_IFACE=$(ip route show default | awk '{print $5}' | head -n1)
+DEFAULT_IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1 || true)
 [[ -z "$DEFAULT_IFACE" ]] && DEFAULT_IFACE="eth0"
 
 clear

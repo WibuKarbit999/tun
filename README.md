@@ -72,10 +72,22 @@ bash update.sh
 Catatan Login IP: Xray dihitung dari IP unik di access log (3 menit terakhir); SSH-WS/SSH-SSL terlihat dari `127.0.0.1` sehingga dihitung per koneksi.
 
 ## Instalasi
-Jalankan sebagai `root` (otomatis `apt update`, install `curl wget git screen`, dan menjalankan installer di dalam `screen` agar aman jika SSH terputus):
+Jalankan sebagai `root` (cukup install `wget` & `screen`; sisa paket akan otomatis diinstall oleh `handler-install.sh`):
+
+**Opsi 1 — 1 Perintah Langsung (otomatis masuk `screen`):**
 ```bash
-apt update -y && apt install -y curl wget git screen && screen -S install git clone --depth 1 https://github.com/WibuKarbit999/tun.git /tmp/tun && chmod +x /tmp/tun/setup.sh && bash /tmp/tun/setup.sh; echo ''; echo 'Selesai. Tekan Enter untuk menutup screen.'; read"
+apt update -y && apt install -y wget screen && wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install bash -c "bash handler-install.sh; echo ''; read -rp 'Selesai. Tekan Enter untuk menutup screen...' _"
 ```
+
+**Opsi 2 — Masuk `screen` dulu secara manual:**
+```bash
+apt update -y && apt install -y wget screen && screen -S install
+```
+Lalu di dalam `screen`, jalankan:
+```bash
+wget -O handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && bash handler-install.sh
+```
+
 Jika SSH terputus di tengah jalan, login ulang lalu sambung lagi ke proses instalasi dengan:
 ```bash
 screen -r install
