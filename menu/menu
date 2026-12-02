@@ -14,18 +14,39 @@ touch "$SSH_DB" "$XRAY_DB"
 if [[ ! -f "$CONF_FILE" ]]; then
     cat > "$CONF_FILE" << 'EOF'
 CLIENT_NAME="wibukarbit"
+SCRIPT_NAME="wibukarbit"
 THEME="blue"
+BUG_HOST="Masukan_Bug"
+WS_RESPONSE="Switching Protocols"
+WS_RESPONSE_COLOR=""
+BACKEND_URL=""
 LIMIT_IP_ENABLED=1
 LIMIT_QUOTA_ENABLED=1
 AUTO_KILL_LOCK=1
 LOCK_HOURS=3
 EXPIRED_PURGE_DAYS=5
+IDLE_DISCONNECT_ENABLED=0
+IDLE_KICK_MINS=5
+AUTO_CLEAN_LOGS=1
+AUTO_CLEAN_HOURS=6
+LOW_RAM_MODE=0
 ISP_CACHE=""
 EOF
 fi
 source "$CONF_FILE"
+CLIENT_NAME="${CLIENT_NAME:-wibukarbit}"
+SCRIPT_NAME="${SCRIPT_NAME:-$CLIENT_NAME}"
+BUG_HOST="${BUG_HOST:-Masukan_Bug}"
+WS_RESPONSE="${WS_RESPONSE:-Switching Protocols}"
+WS_RESPONSE_COLOR="${WS_RESPONSE_COLOR:-}"
+BACKEND_URL="${BACKEND_URL:-}"
 LOCK_HOURS="${LOCK_HOURS:-3}"
 EXPIRED_PURGE_DAYS="${EXPIRED_PURGE_DAYS:-5}"
+IDLE_DISCONNECT_ENABLED="${IDLE_DISCONNECT_ENABLED:-0}"
+IDLE_KICK_MINS="${IDLE_KICK_MINS:-5}"
+AUTO_CLEAN_LOGS="${AUTO_CLEAN_LOGS:-1}"
+AUTO_CLEAN_HOURS="${AUTO_CLEAN_HOURS:-6}"
+LOW_RAM_MODE="${LOW_RAM_MODE:-0}"
 
 MY_IP=$(curl -s4 --max-time 3 icanhazip.com 2>/dev/null || ip -4 addr show scope global | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
 DEF_IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1)
@@ -41,6 +62,7 @@ WH='\033[1;37m'
 GR='\033[0;32m'
 RD='\033[0;31m'
 YL='\033[0;33m'
+DIM='\033[2m'
 BG_RD='\033[41;1;37m'
 NC='\033[0m'
 
@@ -57,19 +79,42 @@ set_theme_colors() {
 }
 set_theme_colors
 
+conf_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//\$/\\\$}"
+    s="${s//\`/\\\`}"
+    printf '%s' "$s"
+}
+
 save_conf() {
+    local esc_resp esc_col
+    esc_resp="$(conf_escape "${WS_RESPONSE}")"
+    esc_col="$(conf_escape "${WS_RESPONSE_COLOR:-}")"
     cat > "$CONF_FILE" << EOF
 CLIENT_NAME="${CLIENT_NAME}"
+SCRIPT_NAME="${SCRIPT_NAME}"
 THEME="${THEME}"
+BUG_HOST="${BUG_HOST}"
+WS_RESPONSE="${esc_resp}"
+WS_RESPONSE_COLOR="${esc_col}"
+BACKEND_URL="${BACKEND_URL}"
 LIMIT_IP_ENABLED=${LIMIT_IP_ENABLED}
 LIMIT_QUOTA_ENABLED=${LIMIT_QUOTA_ENABLED}
 AUTO_KILL_LOCK=${AUTO_KILL_LOCK}
 LOCK_HOURS=${LOCK_HOURS}
 EXPIRED_PURGE_DAYS=${EXPIRED_PURGE_DAYS}
+IDLE_DISCONNECT_ENABLED=${IDLE_DISCONNECT_ENABLED}
+IDLE_KICK_MINS=${IDLE_KICK_MINS}
+AUTO_CLEAN_LOGS=${AUTO_CLEAN_LOGS}
+AUTO_CLEAN_HOURS=${AUTO_CLEAN_HOURS}
+LOW_RAM_MODE=${LOW_RAM_MODE}
 ISP_CACHE="${ISP_CACHE}"
 EOF
 }
 
+UI_W=60
 DBL="════════════════════════════════════════════════════════════"
 SGL="────────────────────────────────────────────────────────────"
 
@@ -79,9 +124,111 @@ print_sgl() { echo -e "${TH2}${SGL}${NC}"; }
 print_center() {
     local txt="$1" col="${2:-$TH}"
     local len=${#txt}
-    local pad=$(( (60 - len) / 2 ))
+    local pad=$(( (UI_W - len) / 2 ))
     [[ $pad -lt 0 ]] && pad=0
     printf "%b%*s%s%b\n" "$col" "$pad" "" "$txt" "$NC"
+}
+
+ui_repeat() {
+    local ch="$1" n="$2" out="" i
+    (( n <= 0 )) && return
+    for (( i = 0; i < n; i++ )); do out+="$ch"; done
+    printf '%s' "$out"
+}
+
+ui_trunc() {
+    local s="$1" max="$2"
+    if (( ${#s} > max )); then
+        printf '%s..' "${s:0:$((max - 2))}"
+    else
+        printf '%s' "$s"
+    fi
+}
+
+ui_box_top() {
+    printf "%b╭%s╮%b\n" "$TH2" "$(ui_repeat "─" "$UI_W")" "$NC"
+}
+
+ui_box_mid() {
+    printf "%b├%s┤%b\n" "$TH2" "$(ui_repeat "─" "$UI_W")" "$NC"
+}
+
+ui_box_bot() {
+    printf "%b╰%s╯%b\n" "$TH2" "$(ui_repeat "─" "$UI_W")" "$NC"
+}
+
+# ui_section <TITLE> [right_plain_len] [right_colored]
+ui_section() {
+    local title="$1" rlen="${2:-0}" rcol="${3:-}"
+    local fill
+    if (( rlen > 0 )); then
+        fill=$(( UI_W - 6 - ${#title} - rlen ))
+        (( fill < 1 )) && fill=1
+        printf "%b├─ %b%s%b %s %b %b─┤%b\n" \
+            "$TH2" "$TH" "$title" "$TH2" "$(ui_repeat "─" "$fill")" "$rcol" "$TH2" "$NC"
+    else
+        fill=$(( UI_W - 3 - ${#title} ))
+        (( fill < 1 )) && fill=1
+        printf "%b├─ %b%s%b %s┤%b\n" \
+            "$TH2" "$TH" "$title" "$TH2" "$(ui_repeat "─" "$fill")" "$NC"
+    fi
+}
+
+# ui_row <visible_len> <formatted_content>
+ui_row() {
+    local vlen="$1" content="$2"
+    local pad=$(( UI_W - vlen ))
+    (( pad < 0 )) && pad=0
+    printf "%b│%b%b%*s%b│%b\n" "$TH2" "$NC" "$content" "$pad" "" "$TH2" "$NC"
+}
+
+# ui_row_center <visible_len> <formatted_content>
+ui_row_center() {
+    local vlen="$1" content="$2"
+    local lpad=$(( (UI_W - vlen) / 2 ))
+    (( lpad < 0 )) && lpad=0
+    local rpad=$(( UI_W - vlen - lpad ))
+    (( rpad < 0 )) && rpad=0
+    printf "%b│%b%*s%b%*s%b│%b\n" "$TH2" "$NC" "$lpad" "" "$content" "$rpad" "" "$TH2" "$NC"
+}
+
+# ui_info_row <label> <value> [color]
+ui_info_row() {
+    local k="$1" v="$2" c="${3:-$WH}"
+    v=$(ui_trunc "$v" 47)
+    printf "%b│%b  %b%-7s%b %b:%b %b%-47s%b %b│%b\n" \
+        "$TH2" "$NC" \
+        "$DIM" "$k" "$NC" "$DIM" "$NC" "$c" "$v" "$NC" \
+        "$TH2" "$NC"
+}
+
+# ui_kv_row <k1> <v1> <c1> <k2> <v2> <c2>
+ui_kv_row() {
+    local k1="$1" v1="$2" c1="${3:-$WH}" k2="$4" v2="$5" c2="${6:-$WH}"
+    v1=$(ui_trunc "$v1" 19)
+    v2=$(ui_trunc "$v2" 18)
+    printf "%b│%b  %b%-6s%b %b:%b %b%-19s%b  %b%-6s%b %b:%b %b%-18s%b %b│%b\n" \
+        "$TH2" "$NC" \
+        "$DIM" "$k1" "$NC" "$DIM" "$NC" "$c1" "$v1" "$NC" \
+        "$DIM" "$k2" "$NC" "$DIM" "$NC" "$c2" "$v2" "$NC" \
+        "$TH2" "$NC"
+}
+
+# ui_menu_row <n1> <label1> [n2] [label2]
+ui_menu_row() {
+    local n1="$1" l1="$2" n2="${3:-}" l2="${4:-}"
+    if [[ -n "$n2" ]]; then
+        printf "%b│%b  %b[%s]%b %b%-23s%b  %b[%s]%b %b%-22s%b %b│%b\n" \
+            "$TH2" "$NC" \
+            "$TH" "$n1" "$NC" "$WH" "$l1" "$NC" \
+            "$TH" "$n2" "$NC" "$WH" "$l2" "$NC" \
+            "$TH2" "$NC"
+    else
+        printf "%b│%b  %b[%s]%b %b%-52s%b %b│%b\n" \
+            "$TH2" "$NC" \
+            "$TH" "$n1" "$NC" "$WH" "$l1" "$NC" \
+            "$TH2" "$NC"
+    fi
 }
 
 fmt_bytes_human() {
@@ -93,6 +240,68 @@ fmt_bytes_human() {
         else if (bytes >= 1024) printf "%.2f KB", bytes/1024;
         else printf "%d B", bytes;
     }'
+}
+
+fmt_bytes_short() {
+    local b="${1:-0}"
+    awk -v bytes="$b" 'BEGIN {
+        if (bytes >= 1099511627776) printf "%.1fT", bytes/1099511627776;
+        else if (bytes >= 1073741824) printf "%.1fG", bytes/1073741824;
+        else if (bytes >= 1048576) printf "%.0fM", bytes/1048576;
+        else if (bytes >= 1024) printf "%.0fK", bytes/1024;
+        else printf "%dB", bytes;
+    }'
+}
+
+fmt_uptime_short() {
+    awk '{
+        s = int($1);
+        d = int(s / 86400);
+        h = int((s % 86400) / 3600);
+        m = int((s % 3600) / 60);
+        if (d > 0) printf "%dd %dh %dm", d, h, m;
+        else if (h > 0) printf "%dh %dm", h, m;
+        else printf "%dm", m;
+    }' /proc/uptime 2>/dev/null || echo "0m"
+}
+
+get_cpu_usage() {
+    local cores pct="0.0%"
+    cores=$(nproc 2>/dev/null || echo 1)
+    if [[ -r /proc/stat ]]; then
+        local c1 c2
+        read -r _ u1 n1 s1 i1 w1 q1 sq1 st1 _ < /proc/stat
+        sleep 0.15
+        read -r _ u2 n2 s2 i2 w2 q2 sq2 st2 _ < /proc/stat
+        local t1=$((u1+n1+s1+i1+w1+q1+sq1+st1))
+        local t2=$((u2+n2+s2+i2+w2+q2+sq2+st2))
+        local idle1=$((i1+w1)) idle2=$((i2+w2))
+        local dt=$((t2 - t1)) di=$((idle2 - idle1))
+        if (( dt > 0 )); then
+            pct=$(awk -v dt="$dt" -v di="$di" 'BEGIN{ printf "%.1f%%", ((dt - di) * 100.0) / dt }')
+        fi
+    fi
+    echo "${pct} (${cores} Core)"
+}
+
+get_ram_usage() {
+    free -m 2>/dev/null | awk '/Mem:/{
+        if ($2 >= 1024) printf "%.1f / %.1f GB", $3/1024, $2/1024;
+        else printf "%d / %d MB", $3, $2;
+    }'
+}
+
+get_net_speed() {
+    local spd=""
+    if [[ -r "/sys/class/net/${DEF_IFACE}/speed" ]]; then
+        spd=$(cat "/sys/class/net/${DEF_IFACE}/speed" 2>/dev/null || true)
+        if [[ "$spd" =~ ^[0-9]+$ && "$spd" -gt 0 ]]; then
+            echo "${spd}Mb/s"
+            return
+        fi
+    fi
+    spd=$(ethtool "$DEF_IFACE" 2>/dev/null | awk '/Speed:/{print $2}')
+    [[ -z "$spd" || "$spd" == "Unknown!" ]] && echo "1000Mb/s" || echo "$spd"
 }
 
 get_domain() {
@@ -111,6 +320,15 @@ svc_on_off() {
     fi
 }
 
+svc_dot() {
+    local svc="$1" label="$2"
+    if systemctl is-active "$svc" >/dev/null 2>&1; then
+        printf "%b●%b %b%s%b" "$GR" "$NC" "$WH" "$label" "$NC"
+    else
+        printf "%b○%b %b%s%b" "$RD" "$NC" "$RD" "$label" "$NC"
+    fi
+}
+
 pause_enter() {
     echo ""
     read -rp "Tekan Enter untuk kembali ke menu..." _
@@ -121,80 +339,115 @@ pause_enter() {
 # =====================================================================
 show_main_menu() {
     clear
-    local domain os_name ram_total uptime_str isp_str rx_b tx_b rx_h tx_h speed_str
-    local today_b last_b month_b today_h last_h month_h
-    local ssh_cnt xray_cnt st_overall
+    local ver script_hdr hdr_vlen hdr_txt
+    local domain os_name cpu_str ram_str uptime_str isp_str
+    local rx_b tx_b rxtx_str speed_str iface_badge iface_vlen
+    local today_b=0 last_b=0 month_b=0 today_h last_h month_h
+    local ssh_cnt xray_cnt
+    local st_vlen st_badge svc_line acc_col ip_st q_st
+
+    ver=$(cat /etc/tunnel/versi 2>/dev/null || echo "1.0.0")
+    script_hdr=$(ui_trunc "${SCRIPT_NAME^^}" 22)
 
     domain=$(get_domain)
-    os_name=$(awk -F= '/^PRETTY_NAME/{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null | cut -c1-21)
-    ram_total=$(free -m | awk '/Mem:/{print $2 " MB"}')
-    uptime_str=$(uptime -p 2>/dev/null | sed 's/^up //' | cut -c1-21)
+    os_name=$(awk -F= '/^PRETTY_NAME/{gsub(/"/,"",$2); gsub(/GNU\/Linux /,"",$2); print $2}' /etc/os-release 2>/dev/null || echo "Linux")
+    cpu_str=$(get_cpu_usage)
+    ram_str=$(get_ram_usage)
+    [[ -z "$ram_str" ]] && ram_str="N/A"
+    uptime_str=$(fmt_uptime_short)
     isp_str="${ISP_CACHE:-Unknown}"
-    isp_str="${isp_str:0:21}"
 
     rx_b=$(cat "/sys/class/net/${DEF_IFACE}/statistics/rx_bytes" 2>/dev/null || echo 0)
     tx_b=$(cat "/sys/class/net/${DEF_IFACE}/statistics/tx_bytes" 2>/dev/null || echo 0)
-    rx_h=$(fmt_bytes_human "$rx_b")
-    tx_h=$(fmt_bytes_human "$tx_b")
-    speed_str=$(ethtool "$DEF_IFACE" 2>/dev/null | awk '/Speed:/{print $2}')
-    [[ -z "$speed_str" || "$speed_str" == "Unknown!" ]] && speed_str="1000 Mbps"
+    rxtx_str="$(fmt_bytes_short "$rx_b") / $(fmt_bytes_short "$tx_b")"
+    speed_str=$(get_net_speed)
 
-    if command -v vnstat >/dev/null 2>&1; then
-        local vj
-        vj=$(vnstat -i "$DEF_IFACE" --json 2>/dev/null || true)
-        today_b=$(printf '%s' "$vj" | jq -r '.interfaces[0].traffic.day[-1] | (.rx + .tx) // 0' 2>/dev/null || echo 0)
-        last_b=$(printf '%s' "$vj" | jq -r '(.interfaces[0].traffic.day[-2] // empty) | (.rx + .tx) // 0' 2>/dev/null || echo 0)
-        month_b=$(printf '%s' "$vj" | jq -r '.interfaces[0].traffic.month[-1] | (.rx + .tx) // 0' 2>/dev/null || echo 0)
-    else
-        today_b=0; last_b=0; month_b=0
+    if command -v vnstat >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+        read -r today_b last_b month_b < <(
+            vnstat -i "$DEF_IFACE" --json 2>/dev/null | jq -r '
+                .interfaces[0].traffic | [
+                    ((.day[-1] // {rx:0,tx:0}) | (.rx + .tx)),
+                    ((.day[-2] // {rx:0,tx:0}) | (.rx + .tx)),
+                    ((.month[-1] // {rx:0,tx:0}) | (.rx + .tx))
+                ] | @tsv
+            ' 2>/dev/null || echo "0 0 0"
+        )
     fi
-    [[ -z "$today_b" || "$today_b" == "null" ]] && today_b=0
-    [[ -z "$last_b" || "$last_b" == "null" ]] && last_b=0
-    [[ -z "$month_b" || "$month_b" == "null" ]] && month_b=0
+    [[ "$today_b" =~ ^[0-9]+$ ]] || today_b=0
+    [[ "$last_b" =~ ^[0-9]+$ ]] || last_b=0
+    [[ "$month_b" =~ ^[0-9]+$ ]] || month_b=0
     today_h=$(fmt_bytes_human "$today_b")
     last_h=$(fmt_bytes_human "$last_b")
     month_h=$(fmt_bytes_human "$month_b")
 
-    ssh_cnt=$(grep -c '[^[:space:]]' "$SSH_DB" 2>/dev/null || echo 0)
-    xray_cnt=$(grep -c '[^[:space:]]' "$XRAY_DB" 2>/dev/null || echo 0)
+    ssh_cnt=$(grep -c '[^[:space:]]' "$SSH_DB" 2>/dev/null || true)
+    xray_cnt=$(grep -c '[^[:space:]]' "$XRAY_DB" 2>/dev/null || true)
+    [[ "$ssh_cnt" =~ ^[0-9]+$ ]] || ssh_cnt=0
+    [[ "$xray_cnt" =~ ^[0-9]+$ ]] || xray_cnt=0
 
     if systemctl is-active haproxy >/dev/null 2>&1 && systemctl is-active nginx >/dev/null 2>&1 && \
        systemctl is-active ssh >/dev/null 2>&1 && systemctl is-active xray >/dev/null 2>&1; then
-        st_overall="${GR}GOOD${NC}"
+        st_vlen=8
+        st_badge="${GR}● ALL OK${NC}"
     else
-        st_overall="${RD}WARNING${NC}"
+        st_vlen=10
+        st_badge="${RD}● DEGRADED${NC}"
     fi
 
-    print_dbl
-    print_center ".::. ${CLIENT_NAME} .::." "$TH"
-    print_dbl
-    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "CLIENTS" "${CLIENT_NAME:0:18}" "OS" "$os_name"
-    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "RAM" "$ram_total" "UPTIME" "$uptime_str"
-    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "IP" "$MY_IP" "ISP" "$isp_str"
-    printf "${WH}%-8s${NC} : ${RD}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "EXPIRED" "Unlimited" "DOMAIN" "${domain:0:21}"
-    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "RX" "$rx_h" "LAST" "$last_h"
-    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${TH}%-21s${NC}\n" "TX" "$tx_h" "TODAY" "$today_h"
-    printf "${WH}%-8s${NC} : ${TH}%-19s${NC} ${WH}%-7s${NC} : ${BG_RD} %s ${NC}\n" "SPEED" "$speed_str" "MONTH" "$month_h"
-    print_sgl
-    echo -e "                 ${TH}[ SERVICE STATUS - ${st_overall} ${TH}]${NC}"
-    print_sgl
-    printf "${WH}%-6s${NC} : %b   ${WH}%-5s${NC} : %b   ${WH}%-8s${NC} : ${TH}%-5s${NC}\n" \
-        "PROXY" "$(svc_on_off ssh-ws)" "SSH" "$(svc_on_off ssh)" "ACCOUNT" "$ssh_cnt"
-    printf "${WH}%-6s${NC} : %b   ${WH}%-5s${NC} : %b   ${WH}%-8s${NC} : ${TH}%-5s${NC}\n" \
-        "NGINX" "$(svc_on_off nginx)" "XRAY" "$(svc_on_off xray)" "ACCOUNT" "$xray_cnt"
-    print_dbl
-    printf "${TH}(1)${NC}  ${WH}%-24s${NC} ${TH}(6)${NC}  ${WH}%-24s${NC}\n" "SSH/OPENVPN" "SERVICE STATUS"
-    printf "${TH}(2)${NC}  ${WH}%-24s${NC} ${TH}(7)${NC}  ${WH}%-24s${NC}\n" "XRAY MANAGER" "LIMIT MONITOR"
-    printf "${TH}(3)${NC}  ${WH}%-24s${NC} ${TH}(8)${NC}  ${WH}%-24s${NC}\n" "CHANGE DOMAIN" "RESTART SERVICE"
-    printf "${TH}(4)${NC}  ${WH}%-24s${NC} ${TH}(9)${NC}  ${WH}%-24s${NC}\n" "CHANGE WARNA" "BACKUP & RESTORE"
-    printf "${TH}(5)${NC}  ${WH}%-24s${NC} ${TH}(10)${NC} ${WH}%-24s${NC}\n" "WIREGUARD" "BANNER & CLIENT"
-    printf "${TH}(11)${NC} ${WH}%-24s${NC} ${WH}v%s${NC}\n" "UPDATE SCRIPT" "$(cat /etc/tunnel/versi 2>/dev/null || echo 1.0.0)"
-    print_sgl
-    printf "     ${RD}[ REBOOT SYSTEM (r) ]${NC}              ${WH}[ EXIT (x) ]${NC}\n"
-    print_dbl
-    echo -e "${TH2}╭──────────────────────────────────────────────────────────╮${NC}"
-    echo -e "${TH2}│${NC}   ${TH}Kesuksesan datang bagi mereka yang bersabar.${NC}           ${TH2}│${NC}"
-    echo -e "${TH2}╰──────────────────────────────────────────────────────────╯${NC}"
+    # Header (uses SCRIPT_NAME)
+    hdr_vlen=$(( ${#script_hdr} + 23 + ${#ver} ))
+    hdr_txt="${TH}${script_hdr}${NC}  ${DIM}•${NC}  ${WH}TUNNELING SUITE${NC}  ${DIM}v${ver}${NC}"
+
+    ui_box_top
+    ui_row_center "$hdr_vlen" "$hdr_txt"
+
+    # System (1 line per metric)
+    ui_section "SYSTEM"
+    ui_info_row "Client" "$CLIENT_NAME"  "$WH"
+    ui_info_row "OS"     "$os_name"      "$WH"
+    ui_info_row "CPU"    "$cpu_str"      "$WH"
+    ui_info_row "RAM"    "$ram_str"      "$WH"
+    ui_info_row "Uptime" "$uptime_str"   "$WH"
+    ui_info_row "IP"     "${MY_IP:-N/A}" "$WH"
+    ui_info_row "ISP"    "$isp_str"      "$WH"
+    ui_info_row "Domain" "$domain"       "$TH"
+
+    # Traffic
+    iface_vlen=$(( ${#DEF_IFACE} + 3 + ${#speed_str} ))
+    iface_badge="${DIM}${DEF_IFACE} • ${speed_str}${NC}"
+    ui_section "TRAFFIC" "$iface_vlen" "$iface_badge"
+    ui_kv_row "Today" "$today_h" "$WH"  "Month" "$month_h"  "$TH"
+    ui_kv_row "Prev"  "$last_h"  "$WH"  "RX/TX" "$rxtx_str" "$WH"
+
+    # Services & Accounts
+    ui_section "SERVICES" "$st_vlen" "$st_badge"
+    svc_line="   $(svc_dot ssh SSH)      $(svc_dot ssh-ws WS)      $(svc_dot nginx NGINX)      $(svc_dot haproxy HAPROXY)      $(svc_dot xray XRAY)"
+    ui_row 58 "$svc_line"
+
+    local u_vlen u_pad g_vlen ip_col q_col
+    ip_st=$([[ "$LIMIT_IP_ENABLED" -eq 1 ]] && echo "ON" || echo "OFF")
+    q_st=$([[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && echo "ON" || echo "OFF")
+    ip_col=$([[ "$LIMIT_IP_ENABLED" -eq 1 ]] && printf '%bON%b' "$GR" "$NC" || printf '%bOFF%b' "$RD" "$NC")
+    q_col=$([[ "$LIMIT_QUOTA_ENABLED" -eq 1 ]] && printf '%bON%b' "$GR" "$NC" || printf '%bOFF%b' "$RD" "$NC")
+    u_vlen=$(( 12 + ${#ssh_cnt} + ${#xray_cnt} ))
+    u_pad=$(( 21 - u_vlen ))
+    (( u_pad < 2 )) && u_pad=2
+    g_vlen=$(( 11 + u_vlen + u_pad + 9 + 12 + ${#ip_st} + ${#q_st} ))
+    acc_col="  ${DIM}Users  :${NC} ${WH}SSH ${TH}${ssh_cnt}${NC} ${DIM}•${NC} ${WH}Xray ${TH}${xray_cnt}${NC}$(printf '%*s' "$u_pad" '')${DIM}Guard  :${NC} ${WH}IP ${ip_col} ${DIM}•${NC} ${WH}Quota ${q_col}"
+    ui_row "$g_vlen" "$acc_col"
+
+    # Main Menu
+    ui_section "MAIN MENU"
+    ui_menu_row "01" "SSH / OpenVPN"        "05" "Bot Telegram"
+    ui_menu_row "02" "Xray Manager"         "06" "Update Script"
+    ui_menu_row "03" "Add Bug Config"       "07" "Backup & Restore"
+    ui_menu_row "04" "Theme Color"          "08" "Features"
+    ui_menu_row "09" "Change Script Name"
+
+    # Footer
+    ui_box_mid
+    ui_row_center 39 "${RD}[r]${NC} ${WH}Reboot System${NC}              ${DIM}[x]${NC} ${WH}Exit${NC}"
+    ui_box_bot
     echo ""
 }
 
@@ -571,7 +824,7 @@ menu_xray() {
 }
 
 # =====================================================================
-# OTHER MENUS (DOMAIN, WARNA, WIREGUARD, STATUS, LIMIT, BACKUP, BANNER)
+# OTHER MENUS (DOMAIN, WARNA, BUG, BOT, SCRIPT NAME, BACKUP, FEATURES)
 # =====================================================================
 menu_domain() {
     clear
@@ -655,74 +908,263 @@ menu_warna() {
     set_theme_colors
 }
 
-menu_wireguard() {
+menu_bug_config() {
     clear
     print_dbl
-    print_center "[ WIREGUARD CONFIG GENERATOR ]" "$TH"
+    print_center "[ ADD / CHANGE BUG CONFIG ]" "$TH"
     print_dbl
-    read -rp "Nama Client WireGuard: " CNAME
-    [[ -z "$CNAME" ]] && return
-    mkdir -p /root/wg-clients
-    local CPREV CPUB SPUB LAST CIP CFG
-    CPREV=$(wg genkey)
-    CPUB=$(echo "$CPREV" | wg pubkey)
-    SPUB=$(cat /etc/wireguard/server_public.key)
-    LAST=$(grep -oP '10\.8\.0\.\K[0-9]+' /etc/wireguard/wg0.conf | sort -n | tail -1)
-    CIP="10.8.0.$((LAST + 1))"
-    cat >> /etc/wireguard/wg0.conf << PEERCFG
-
-# Client: $CNAME
-[Peer]
-PublicKey = $CPUB
-AllowedIPs = $CIP/32
-PEERCFG
-    wg syncconf wg0 <(wg-quick strip wg0)
-    CFG="/root/wg-clients/${CNAME}.conf"
-    cat > "$CFG" << WGCLIENT
-[Interface]
-PrivateKey = $CPREV
-Address = $CIP/24
-DNS = 1.1.1.1, 8.8.8.8
-
-[Peer]
-PublicKey = $SPUB
-Endpoint = $MY_IP:51820
-AllowedIPs = 0.0.0.0/0
-PersistentKeepalive = 25
-WGCLIENT
-    clear
-    echo "Config WireGuard: $CFG"
+    echo -e "  Bug Host saat ini : ${TH}${BUG_HOST}${NC}"
+    echo "  Dipakai pada template Payload SSH saat create / trial."
+    print_sgl
+    echo "  [1] Ubah Bug Host"
+    echo "  [2] Reset ke default (Masukan_Bug)"
+    echo "  [0] Kembali"
     echo ""
-    qrencode -t ansiutf8 < "$CFG"
-    pause_enter
+    read -rp "Pilih [0-2]: " BOPT
+    case "$BOPT" in
+        1)
+            read -rp "Masukkan Bug Host baru (mis. quiz.int.vidio.com): " NBUG
+            if [[ -n "$NBUG" ]]; then
+                BUG_HOST="$NBUG"
+                save_conf
+                echo -e "${GR}[+] Bug host disimpan: ${BUG_HOST}${NC}"
+            fi
+            pause_enter
+            ;;
+        2)
+            BUG_HOST="Masukan_Bug"
+            save_conf
+            echo -e "${GR}[+] Bug host direset ke default.${NC}"
+            pause_enter
+            ;;
+    esac
+}
+
+menu_bot_telegram() {
+    local tg_conf="/etc/tunnel/tg-bot.conf"
+    local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    # shellcheck disable=SC1090
+    [[ -f "$tg_conf" ]] && source "$tg_conf"
+    clear
+    print_dbl
+    print_center "[ BOT TELEGRAM NOTIFICATION ]" "$TH"
+    print_dbl
+    echo -e "  Status  : $([[ "${TG_ENABLED:-0}" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+    echo -e "  Token   : ${TH}$([[ -n "$TG_TOKEN" ]] && echo "${TG_TOKEN:0:12}***" || echo "belum diatur")${NC}"
+    echo -e "  Chat ID : ${TH}${TG_CHAT_ID:-belum diatur}${NC}"
+    print_sgl
+    echo "  [1] Atur Bot Token & Chat ID"
+    echo "  [2] Aktif/Nonaktifkan Notifikasi"
+    echo "  [3] Kirim Pesan Test"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-3]: " TOPT
+    case "$TOPT" in
+        1)
+            read -rp "Bot Token : " NTOK
+            read -rp "Chat ID   : " NCID
+            if [[ -n "$NTOK" && -n "$NCID" ]]; then
+                cat > "$tg_conf" << EOF
+TG_TOKEN="${NTOK}"
+TG_CHAT_ID="${NCID}"
+TG_ENABLED=1
+EOF
+                chmod 600 "$tg_conf"
+                echo -e "${GR}[+] Konfigurasi Bot Telegram tersimpan.${NC}"
+            else
+                echo -e "${RD}[-] Token dan Chat ID tidak boleh kosong.${NC}"
+            fi
+            pause_enter
+            ;;
+        2)
+            TG_ENABLED=$(( 1 - ${TG_ENABLED:-0} ))
+            cat > "$tg_conf" << EOF
+TG_TOKEN="${TG_TOKEN}"
+TG_CHAT_ID="${TG_CHAT_ID}"
+TG_ENABLED=${TG_ENABLED}
+EOF
+            chmod 600 "$tg_conf"
+            echo -e "${GR}[+] Status Bot Telegram diperbarui.${NC}"
+            sleep 1
+            ;;
+        3)
+            if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+                local msg="Test dari ${SCRIPT_NAME} (${MY_IP})"
+                if curl -fsS --max-time 8 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+                    -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${msg}" >/dev/null 2>&1; then
+                    echo -e "${GR}[+] Pesan test berhasil dikirim!${NC}"
+                else
+                    echo -e "${RD}[-] Gagal mengirim pesan (cek token/chat ID/koneksi).${NC}"
+                fi
+            else
+                echo -e "${YL}[!] Atur Token dan Chat ID terlebih dahulu.${NC}"
+            fi
+            pause_enter
+            ;;
+    esac
+}
+
+menu_script_name() {
+    clear
+    print_dbl
+    print_center "[ CHANGE SCRIPT NAME ]" "$TH"
+    print_dbl
+    echo -e "  Nama Client (tetap) : ${WH}${CLIENT_NAME}${NC}"
+    echo -e "  Nama Script         : ${TH}${SCRIPT_NAME}${NC}"
+    echo "  * Mengubah Nama Script hanya mengubah header Main Menu dan"
+    echo "    footer 'SCRIPT BY ...' di SSH & Xray (Nama Client tetap)."
+    print_sgl
+    echo "  [1] Ubah Nama Script"
+    echo "  [2] Reset Nama Script mengikuti Nama Client (${CLIENT_NAME})"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-2]: " SOPT
+    case "$SOPT" in
+        1)
+            read -rp "Nama Script baru: " NSNAME
+            if [[ -n "$NSNAME" ]]; then
+                SCRIPT_NAME="$NSNAME"
+                save_conf
+                echo -e "${GR}[+] Nama Script diubah ke: ${SCRIPT_NAME}${NC}"
+            fi
+            pause_enter
+            ;;
+        2)
+            SCRIPT_NAME="$CLIENT_NAME"
+            save_conf
+            echo -e "${GR}[+] Nama Script direset ke: ${SCRIPT_NAME}${NC}"
+            pause_enter
+            ;;
+    esac
 }
 
 menu_status_detail() {
-    clear
-    print_dbl
-    print_center "[ DETAIL STATUS SEMUA SERVICE ]" "$TH"
-    print_dbl
-    for pair in \
-        "ssh (OpenSSH :22/109/143/442)|ssh" \
-        "ssh-ws (:2082->143)|ssh-ws" \
-        "haproxy (:443 TLS/SSL)|haproxy" \
-        "nginx (:80/:8443)|nginx" \
-        "badvpn-7100|badvpn-7100" \
-        "badvpn-7200|badvpn-7200" \
-        "badvpn-7300|badvpn-7300" \
-        "wg-quick@wg0 (:51820)|wg-quick@wg0" \
-        "openvpn@server (:1194)|openvpn@server" \
-        "vnstat (Bandwidth)|vnstat" \
-        "xray|xray"; do
-        local label="${pair%%|*}" svc="${pair##*|}" st_txt
-        if systemctl is-active "$svc" >/dev/null 2>&1; then
-            st_txt="${GR}RUNNING${NC}"
-        else
-            st_txt="${RD}STOPPED${NC}"
+    local bar="════════════════════════════════════════════════"
+    local top="┌──────────────────────────────────────────────┐"
+    local bot="└──────────────────────────────────────────────┘"
+    local xray_cfg="${XRAY_CFG:-/usr/local/etc/xray/config.json}"
+    local hap_cfg="${HAPROXY_CFG:-/etc/haproxy/haproxy.cfg}"
+    local script_label="${SCRIPT_NAME:-${CLIENT_NAME:-wibukarbit}}"
+    local xray_tags=""
+    [[ -f "$xray_cfg" ]] && xray_tags=$(jq -r '(.inbounds // [])[]?.tag // empty' "$xray_cfg" 2>/dev/null || true)
+
+    local -A _svc_up=()
+    _svc_active() {
+        local u="$1"
+        if [[ -z "${_svc_up[$u]+x}" ]]; then
+            if systemctl is-active "$u" >/dev/null 2>&1; then _svc_up[$u]=1; else _svc_up[$u]=0; fi
         fi
-        printf "  %-32s : %b\n" "$label" "$st_txt"
-    done
-    print_dbl
+        [[ "${_svc_up[$u]}" -eq 1 ]]
+    }
+    _svc_any() {
+        local u
+        for u in "$@"; do _svc_active "$u" && return 0; done
+        return 1
+    }
+    _xray_tag() {
+        [[ -n "$xray_tags" ]] && grep -qx "$1" <<< "$xray_tags"
+    }
+    _nginx_loc() {
+        [[ -f "$NGINX_CONF" ]] && grep -qE "location[[:space:]]+(=[[:space:]]+|\^~[[:space:]]+)?${1}([[:space:]]|\{)" "$NGINX_CONF" 2>/dev/null
+    }
+    _hap_has() {
+        [[ -f "$hap_cfg" ]] && grep -q "$1" "$hap_cfg" 2>/dev/null
+    }
+    _center48() {
+        local txt="$1" col="${2:-$TH}" pad
+        pad=$(( (48 - ${#txt}) / 2 )); [[ $pad -lt 0 ]] && pad=0
+        printf "%b%*s%s%b\n" "$col" "$pad" "" "$txt" "$NC"
+    }
+    _row() {
+        local label="$1" ok="$2"
+        if [[ "$ok" -eq 1 ]]; then
+            printf "%b│%b %b%-34s%b = %b[ON]%b    %b│%b\n" "$TH2" "$NC" "$WH" "$label" "$NC" "$GR" "$NC" "$TH2" "$NC"
+        else
+            printf "%b│%b %b%-34s%b = %b[OFF]%b   %b│%b\n" "$TH2" "$NC" "$WH" "$label" "$NC" "$RD" "$NC" "$TH2" "$NC"
+        fi
+    }
+
+    local s_ssh=0 s_udp=0 s_ovpn_ssl=0 s_ovpn_ws=0 s_ovpn_udp=0 s_ovpn_tcp=0
+    local s_ohp_ssh=0 s_ohp_ovpn=0 s_wsepro=0 s_bad71=0 s_bad72=0 s_bad73=0
+    local s_hap=0 s_cron=0 s_nginx=0
+    local s_vm_tls=0 s_vm_ntls=0 s_vm_grpc=0
+    local s_vl_tls=0 s_vl_ntls=0 s_vl_grpc=0
+    local s_tr_ws=0 s_tr_nws=0 s_tr_grpc=0
+    local s_ss_ws=0 s_ss_nws=0 s_ss_grpc=0
+
+    _svc_any ssh sshd && s_ssh=1
+    _svc_active udp-custom && s_udp=1
+    _svc_active openvpn@server && s_ovpn_udp=1
+    _svc_active openvpn@tcp && s_ovpn_tcp=1
+    _svc_active haproxy && s_hap=1
+    _svc_active nginx && s_nginx=1
+    _svc_any cron crond && s_cron=1
+    _svc_active ssh-ws && s_wsepro=1
+    _svc_active badvpn-7100 && s_bad71=1
+    _svc_active badvpn-7200 && s_bad72=1
+    _svc_active badvpn-7300 && s_bad73=1
+
+    [[ $s_ovpn_tcp -eq 1 && $s_hap -eq 1 ]] && _hap_has "ft_ovpn_ssl" && s_ovpn_ssl=1
+    [[ $s_ovpn_tcp -eq 1 && $s_nginx -eq 1 && $s_hap -eq 1 ]] && _svc_active ovpn-ws && _nginx_loc "/ovpn" && s_ovpn_ws=1
+    [[ $s_ssh -eq 1 ]] && _svc_active ohp-ssh && s_ohp_ssh=1
+    [[ $s_ovpn_tcp -eq 1 ]] && _svc_active ohp-openvpn && s_ohp_ovpn=1
+
+    if _svc_active xray; then
+        if [[ $s_nginx -eq 1 ]]; then
+            _xray_tag "vmess-ws" && s_vm_ntls=1
+            [[ $s_vm_ntls -eq 1 && $s_hap -eq 1 ]] && s_vm_tls=1
+            [[ $s_hap -eq 1 ]] && _xray_tag "vmess-grpc" && s_vm_grpc=1
+
+            _xray_tag "vless-ws" && s_vl_ntls=1
+            [[ $s_vl_ntls -eq 1 && $s_hap -eq 1 ]] && s_vl_tls=1
+            [[ $s_hap -eq 1 ]] && _xray_tag "vless-grpc" && s_vl_grpc=1
+
+            _xray_tag "trojan-ws" && s_tr_ws=1
+            if _xray_tag "trojan-hu" || _xray_tag "trojan-xhttp"; then s_tr_nws=1; fi
+            [[ $s_hap -eq 1 ]] && _xray_tag "trojan-grpc" && s_tr_grpc=1
+
+            _xray_tag "ss-ws" && _nginx_loc "/ss-ws" && s_ss_ws=1
+            [[ $s_hap -eq 1 ]] && _xray_tag "ss-grpc" && _nginx_loc "/ss-grpc" && s_ss_grpc=1
+        fi
+        _xray_tag "shadowsocks" && s_ss_nws=1
+    fi
+
+    clear
+    echo -e "${TH}${bar}${NC}"
+    _center48 "[ SHOW ALL SERVICE SYSTEM ]" "$TH"
+    echo -e "${TH}${bar}${NC}"
+    echo -e "${TH2}${top}${NC}"
+    _row "Service SSH / TUN"                "$s_ssh"
+    _row "Service SSH UDP"                  "$s_udp"
+    _row "Service OpenVPN SSL"              "$s_ovpn_ssl"
+    _row "Service OpenVPN WS-SSL"           "$s_ovpn_ws"
+    _row "Service OpenVPN UDP"              "$s_ovpn_udp"
+    _row "Service OpenVPN TCP"              "$s_ovpn_tcp"
+    _row "Service OHP SSH"                  "$s_ohp_ssh"
+    _row "Service OHP OpenVPN"              "$s_ohp_ovpn"
+    _row "Service WS ePRO"                  "$s_wsepro"
+    _row "Service BadVPN 7100"              "$s_bad71"
+    _row "Service BadVPN 7200"              "$s_bad72"
+    _row "Service BadVPN 7300"              "$s_bad73"
+    _row "Service Haproxy"                  "$s_hap"
+    _row "Service Crons"                    "$s_cron"
+    _row "Service Nginx Webserver"          "$s_nginx"
+    _row "Service Xray Vmess WS TLS"        "$s_vm_tls"
+    _row "Service Xray Vmess WS Non TLS"    "$s_vm_ntls"
+    _row "Service Xray Vmess gRPC"          "$s_vm_grpc"
+    _row "Service Xray Vless WS TLS"        "$s_vl_tls"
+    _row "Service Xray Vless WS Non TLS"    "$s_vl_ntls"
+    _row "Service Xray Vless gRPC"          "$s_vl_grpc"
+    _row "Service Xray Trojan WS"           "$s_tr_ws"
+    _row "Service Xray Trojan Non WS"       "$s_tr_nws"
+    _row "Service Xray Trojan gRPC"         "$s_tr_grpc"
+    _row "Service Xray Shadowsocks WS"      "$s_ss_ws"
+    _row "Service Xray Shadowsocks Non WS"  "$s_ss_nws"
+    _row "Service Xray Shadowsocks gRPC"    "$s_ss_grpc"
+    echo -e "${TH2}${bot}${NC}"
+    echo -e "${TH}${bar}${NC}"
+    _center48 "SCRIPT BY ${script_label}" "$TH"
+    echo -e "${TH}${bar}${NC}"
     pause_enter
 }
 
@@ -736,25 +1178,38 @@ menu_limit_monitor() {
     echo -e "  Auto Lock      : $([[ "$AUTO_KILL_LOCK" -eq 1 ]] && echo -e "${GR}ON (lock ${LOCK_HOURS} jam)${NC}" || echo -e "${YL}OFF (Kick only)${NC}")"
     echo -e "  Auto Hapus Exp : $([[ "${EXPIRED_PURGE_DAYS:-5}" -eq 0 ]] && echo -e "${YL}Langsung hapus saat exp${NC}" || echo -e "${TH}${EXPIRED_PURGE_DAYS} hari setelah exp (SSH & Xray)${NC}")"
     print_sgl
-    echo "  [1] Jalankan limit-guard sekarang"
-    echo "  [2] Lihat log pelanggaran"
-    echo "  [3] Ubah masa tenggang hapus expired (hari)"
-    echo "  [4] Lihat / hapus akun Xray expired"
+    echo "  [1] Toggle Limit IP (ON/OFF)"
+    echo "  [2] Toggle Limit Kuota (ON/OFF)"
+    echo "  [3] Pengaturan Auto Lock"
+    echo "  [4] Jalankan limit-guard sekarang"
+    echo "  [5] Lihat log pelanggaran"
+    echo "  [6] Ubah masa tenggang hapus expired (hari)"
     echo "  [0] Kembali"
-    read -rp "  Pilih [0-4] : " LOPT
+    read -rp "  Pilih [0-6] : " LOPT
     case "$LOPT" in
         1)
+            LIMIT_IP_ENABLED=$(( 1 - LIMIT_IP_ENABLED )); save_conf
+            echo -e "${GR}[+] Limit IP diperbarui.${NC}"; sleep 1
+            ;;
+        2)
+            LIMIT_QUOTA_ENABLED=$(( 1 - LIMIT_QUOTA_ENABLED )); save_conf
+            /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+            /usr/local/bin/xray-mgr sync-block >/dev/null 2>&1 || true
+            echo -e "${GR}[+] Limit Kuota diperbarui.${NC}"; sleep 1
+            ;;
+        3) menu_autolock ;;
+        4)
             /usr/local/bin/limit-guard
             echo -e "${GR}[+] Pengecekan limit selesai.${NC}"
             pause_enter
             ;;
-        2)
+        5)
             clear
             echo "=== LOG LIMIT (/var/log/tunnel-limit.log) ==="
             tail -n 30 /var/log/tunnel-limit.log 2>/dev/null || echo "Belum ada log."
             pause_enter
             ;;
-        3)
+        6)
             read -rp "  Masa tenggang setelah exp (hari, mis. 3/5/7, 0=langsung hapus): " PD
             if [[ "$PD" =~ ^[0-9]+$ ]]; then
                 EXPIRED_PURGE_DAYS="$PD"; save_conf
@@ -764,14 +1219,6 @@ menu_limit_monitor() {
             fi
             pause_enter
             ;;
-        4)
-            clear
-            /usr/local/bin/xray-mgr expired
-            echo ""
-            read -rp "Hapus semua akun Xray expired sekarang? [y/N]: " PRG
-            [[ "$PRG" =~ ^[Yy]$ ]] && /usr/local/bin/xray-mgr expired purge
-            pause_enter
-            ;;
         *) return ;;
     esac
 }
@@ -779,11 +1226,11 @@ menu_limit_monitor() {
 menu_restart_all() {
     echo "[*] Merestart semua service..."
     sshd -t 2>/dev/null && systemctl restart ssh
-    systemctl restart ssh-ws nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 vnstat 2>/dev/null || true
+    systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 cron vnstat 2>/dev/null || true
+    systemctl restart udp-custom 2>/dev/null || true
     systemctl reset-failed xray 2>/dev/null || true
     systemctl restart xray 2>/dev/null || true
-    systemctl restart wg-quick@wg0 2>/dev/null || true
-    systemctl restart openvpn@server 2>/dev/null || true
+    systemctl restart openvpn@server openvpn@tcp 2>/dev/null || true
     echo -e "${GR}[+] Semua service selesai direstart!${NC}"
     sleep 1
 }
@@ -800,7 +1247,7 @@ menu_backup() {
     read -rp "Pilih [0-2]: " BOPT
     case "$BOPT" in
         1)
-            tar -czf /root/backup-tunnel.tar.gz /etc/tunnel /usr/local/etc/xray /etc/openvpn /etc/wireguard /etc/haproxy 2>/dev/null
+            tar -czf /root/backup-tunnel.tar.gz /etc/tunnel /usr/local/etc/xray /etc/openvpn /etc/haproxy 2>/dev/null
             echo -e "${GR}[+] Backup tersimpan: /root/backup-tunnel.tar.gz${NC}"
             pause_enter
             ;;
@@ -813,37 +1260,6 @@ menu_backup() {
             else
                 echo -e "${RD}[-] File /root/backup-tunnel.tar.gz tidak ditemukan.${NC}"
             fi
-            pause_enter
-            ;;
-        *) return ;;
-    esac
-}
-
-menu_banner_client() {
-    clear
-    print_dbl
-    print_center "[ BANNER SSH & NAMA CLIENT ]" "$TH"
-    print_dbl
-    echo "  [1] Ubah Nama Client Header (sekarang: ${CLIENT_NAME})"
-    echo "  [2] Ubah Banner SSH (/etc/issue.net)"
-    echo "  [0] Kembali"
-    echo ""
-    read -rp "Pilih [0-2]: " COPT
-    case "$COPT" in
-        1)
-            read -rp "Nama Client baru: " NCNAME
-            if [[ -n "$NCNAME" ]]; then
-                CLIENT_NAME="$NCNAME"
-                save_conf
-                echo -e "${GR}[+] Nama client diubah ke: $CLIENT_NAME${NC}"
-            fi
-            pause_enter
-            ;;
-        2)
-            echo "Masukkan teks banner baru (1 baris atau ketik selesai, akhiri Ctrl+D):"
-            cat > /etc/issue.net
-            sshd -t 2>/dev/null && systemctl reload ssh
-            echo -e "${GR}[+] Banner /etc/issue.net diperbarui!${NC}"
             pause_enter
             ;;
         *) return ;;
@@ -878,28 +1294,986 @@ menu_update() {
 }
 
 # =====================================================================
+# FEATURES SUBMENU (MENU MANAGER SYSTEM)
+# =====================================================================
+feature_monitoring_bw() {
+    clear
+    print_dbl
+    print_center "[ MONITORING BANDWIDTH (${DEF_IFACE}) ]" "$TH"
+    print_dbl
+    local rx_b tx_b
+    rx_b=$(cat "/sys/class/net/${DEF_IFACE}/statistics/rx_bytes" 2>/dev/null || echo 0)
+    tx_b=$(cat "/sys/class/net/${DEF_IFACE}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    echo -e "  Interface : ${TH}${DEF_IFACE}${NC}  ($(get_net_speed))"
+    echo -e "  RX Total  : ${WH}$(fmt_bytes_human "$rx_b")${NC}   |   TX Total : ${WH}$(fmt_bytes_human "$tx_b")${NC}"
+    print_sgl
+    if command -v vnstat >/dev/null 2>&1; then
+        vnstat -i "$DEF_IFACE" -d 7 2>/dev/null || vnstat -i "$DEF_IFACE" 2>/dev/null || true
+        print_sgl
+        vnstat -i "$DEF_IFACE" -m 6 2>/dev/null || true
+    else
+        echo -e "${YL}[!] vnstat belum terinstall.${NC}"
+    fi
+    pause_enter
+}
+
+feature_monitoring_sys() {
+    clear
+    print_dbl
+    print_center "[ MONITORING SYSTEM ]" "$TH"
+    print_dbl
+    echo -e "  CPU Usage : ${TH}$(get_cpu_usage)${NC}"
+    echo -e "  Load Avg  : ${WH}$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null)${NC}"
+    echo -e "  Uptime    : ${WH}$(fmt_uptime_short)${NC}"
+    print_sgl
+    echo -e "${TH}Memory & Swap:${NC}"
+    free -h 2>/dev/null || true
+    print_sgl
+    echo -e "${TH}Disk Usage:${NC}"
+    df -h / 2>/dev/null || true
+    print_sgl
+    echo -e "${TH}Top Processes (RAM):${NC}"
+    ps -eo pid,comm,%cpu,%mem --sort=-%mem 2>/dev/null | head -n 8 || true
+    pause_enter
+}
+
+feature_speedtest_ookla() {
+    clear
+    print_dbl
+    print_center "[ SPEEDTEST OFFICIAL OOKLA ]" "$TH"
+    print_dbl
+    local is_ookla=0
+    if command -v speedtest >/dev/null 2>&1 && speedtest --version 2>/dev/null | grep -qi "Ookla"; then
+        is_ookla=1
+    fi
+    if [[ $is_ookla -eq 0 ]]; then
+        echo "[*] Menginstall Ookla Speedtest CLI resmi..."
+        local arch tg_arch tmpd
+        arch=$(uname -m)
+        case "$arch" in
+            x86_64)  tg_arch="x86_64" ;;
+            aarch64|arm64) tg_arch="aarch64" ;;
+            armv7l)  tg_arch="armhf" ;;
+            *) tg_arch="" ;;
+        esac
+        if [[ -n "$tg_arch" ]]; then
+            tmpd=$(mktemp -d)
+            if curl -fsSL --max-time 30 "https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-${tg_arch}.tgz" -o "$tmpd/ookla.tgz" && \
+               tar -xzf "$tmpd/ookla.tgz" -C "$tmpd" speedtest && \
+               install -m 755 "$tmpd/speedtest" /usr/local/bin/speedtest; then
+                is_ookla=1
+                echo -e "${GR}[+] Ookla Speedtest CLI resmi berhasil dipasang!${NC}"
+            fi
+            rm -rf "$tmpd"
+        fi
+        if [[ $is_ookla -eq 0 ]]; then
+            echo "[*] Mencoba repo resmi packagecloud Ookla..."
+            curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash >/dev/null 2>&1 || true
+            DEBIAN_FRONTEND=noninteractive apt-get install -y speedtest >/dev/null 2>&1 || true
+            if command -v speedtest >/dev/null 2>&1 && speedtest --version 2>/dev/null | grep -qi "Ookla"; then
+                is_ookla=1
+            fi
+        fi
+    fi
+    if [[ $is_ookla -eq 1 ]]; then
+        echo ""
+        speedtest --accept-license --accept-gdpr || true
+    else
+        echo -e "${RD}[-] Gagal memasang Ookla Speedtest CLI resmi (cek koneksi internet).${NC}"
+    fi
+    pause_enter
+}
+
+feature_delete_all_exp() {
+    clear
+    print_dbl
+    print_center "[ DELETE ALL EXPIRED ACCOUNTS ]" "$TH"
+    print_dbl
+    echo -e "${TH}--- SSH / OpenVPN Expired ---${NC}"
+    /usr/local/bin/ssh-mgr expired || true
+    echo ""
+    echo -e "${TH}--- Xray Expired ---${NC}"
+    /usr/local/bin/xray-mgr expired || true
+    print_sgl
+    read -rp "Hapus semua akun expired (SSH & Xray)? [y/N]: " PRG
+    if [[ "$PRG" =~ ^[Yy]$ ]]; then
+        /usr/local/bin/ssh-mgr expired purge || true
+        /usr/local/bin/xray-mgr expired purge || true
+        echo -e "${GR}[+] Semua akun expired telah dihapus.${NC}"
+    fi
+    pause_enter
+}
+
+feature_factory_reset() {
+    clear
+    print_dbl
+    print_center "[ FACTORY RESET TUNNEL DATA ]" "$RD"
+    print_dbl
+    echo -e "${YL}[!] PERINGATAN: Ini akan menghapus semua akun SSH & Xray,${NC}"
+    echo -e "${YL}    mereset data pemakaian kuota, dan mengembalikan config default.${NC}"
+    echo ""
+    read -rp "Ketik 'RESET' untuk melanjutkan (lainnya batal): " CONF_RST
+    if [[ "$CONF_RST" != "RESET" ]]; then
+        echo "Dibatalkan."
+        sleep 1
+        return
+    fi
+    local u proto
+    while IFS='|' read -r u _rest; do
+        [[ -n "$u" ]] && /usr/local/bin/ssh-mgr del "$u" >/dev/null 2>&1 || true
+    done < <(cat "$SSH_DB" 2>/dev/null)
+    while IFS='|' read -r proto u _rest; do
+        [[ -n "$proto" && -n "$u" ]] && /usr/local/bin/xray-mgr del "$proto" "$u" >/dev/null 2>&1 || true
+    done < <(cat "$XRAY_DB" 2>/dev/null)
+    rm -f "${USAGE_DIR}"/*.bytes "${USAGE_DIR}"/*.state 2>/dev/null || true
+    SCRIPT_NAME="$CLIENT_NAME"
+    THEME="blue"
+    BUG_HOST="Masukan_Bug"
+    WS_RESPONSE="Switching Protocols"
+    WS_RESPONSE_COLOR=""
+    BACKEND_URL=""
+    LIMIT_IP_ENABLED=1
+    LIMIT_QUOTA_ENABLED=1
+    AUTO_KILL_LOCK=1
+    LOCK_HOURS=3
+    EXPIRED_PURGE_DAYS=5
+    save_conf
+    set_theme_colors
+    menu_restart_all
+    echo -e "${GR}[+] Factory reset selesai.${NC}"
+    pause_enter
+}
+
+feature_rebuild_vps() {
+    clear
+    print_dbl
+    print_center "[ REBUILD / REPAIR TUNNEL SERVICES ]" "$TH"
+    print_dbl
+    echo "  Memvalidasi & menyinkronkan ulang config Xray, OpenVPN, iptables,"
+    echo "  Nginx, HAProxy, dan merestart seluruh service tunneling."
+    echo ""
+    read -rp "Lanjut rebuild service? [y/N]: " RBV
+    [[ ! "$RBV" =~ ^[Yy]$ ]] && return
+    /usr/local/bin/xray-mgr ensure-config || true
+    /usr/local/bin/ssh-mgr ensure-openvpn || true
+    /usr/local/bin/ssh-mgr sync-iptables || true
+    nginx -t && systemctl reload nginx || true
+    haproxy -c -f /etc/haproxy/haproxy.cfg && systemctl restart haproxy || true
+    menu_restart_all
+    echo -e "${GR}[+] Rebuild service selesai.${NC}"
+    pause_enter
+}
+
+feature_pointing_domain() {
+    clear
+    print_dbl
+    print_center "[ CHECK POINTING DOMAIN ]" "$TH"
+    print_dbl
+    local cur_dom target_dom dns_ip
+    cur_dom=$(get_domain)
+    echo -e "  Domain aktif : ${TH}${cur_dom}${NC}"
+    echo -e "  IP Server    : ${WH}${MY_IP}${NC}"
+    print_sgl
+    read -rp "Domain yang dicek [Enter = ${cur_dom}]: " target_dom
+    target_dom="${target_dom:-$cur_dom}"
+    dns_ip=$(getent ahostsv4 "$target_dom" 2>/dev/null | awk '{print $1}' | head -n1 || true)
+    echo ""
+    echo -e "  Hasil DNS A  : ${TH}${dns_ip:-tidak ditemukan}${NC}"
+    if [[ "$dns_ip" == "$MY_IP" ]]; then
+        echo -e "  Status       : ${GR}COCOK (Pointing langsung ke server ini)${NC}"
+    elif [[ -n "$dns_ip" ]]; then
+        echo -e "  Status       : ${YL}BERBEDA (mungkin Cloudflare Proxy aktif atau salah IP)${NC}"
+    else
+        echo -e "  Status       : ${RD}BELUM TERDETECT (cek DNS record domain)${NC}"
+    fi
+    pause_enter
+}
+
+feature_auto_reboot() {
+    local cron_f="/etc/cron.d/tunnel-auto-reboot"
+    clear
+    print_dbl
+    print_center "[ AUTO-REBOOT SCHEDULE ]" "$TH"
+    print_dbl
+    if [[ -f "$cron_f" ]]; then
+        echo -e "  Status : ${GR}AKTIF${NC}"
+        echo -e "  Jadwal : ${TH}$(grep -E '^[0-9]' "$cron_f" | head -n1)${NC}"
+    else
+        echo -e "  Status : ${RD}NONAKTIF${NC}"
+    fi
+    print_sgl
+    echo "  [1] Aktifkan Auto-Reboot setiap hari jam 00:00"
+    echo "  [2] Aktifkan Auto-Reboot setiap hari jam 03:00"
+    echo "  [3] Atur jam custom (0-23)"
+    echo "  [4] Nonaktifkan Auto-Reboot"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-4]: " AOPT
+    local hr=""
+    case "$AOPT" in
+        1) hr=0 ;;
+        2) hr=3 ;;
+        3)
+            read -rp "Masukkan jam reboot (0-23): " hr
+            [[ ! "$hr" =~ ^[0-9]+$ || "$hr" -gt 23 ]] && { echo -e "${RD}[-] Jam tidak valid.${NC}"; sleep 1; return; }
+            ;;
+        4)
+            rm -f "$cron_f"
+            echo -e "${GR}[+] Auto-Reboot dinonaktifkan.${NC}"
+            pause_enter; return
+            ;;
+        *) return ;;
+    esac
+    cat > "$cron_f" << EOF
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 ${hr} * * * root /sbin/reboot >/dev/null 2>&1
+EOF
+    echo -e "${GR}[+] Auto-Reboot dijadwalkan setiap hari pukul $(printf '%02d:00' "$hr").${NC}"
+    pause_enter
+}
+
+feature_change_banner() {
+    clear
+    print_dbl
+    print_center "[ CHANGE BANNER SSH (/etc/issue.net) ]" "$TH"
+    print_dbl
+    echo "Masukkan teks banner baru (ketik lalu tekan Ctrl+D untuk simpan):"
+    print_sgl
+    cat > /etc/issue.net
+    sshd -t 2>/dev/null && systemctl reload ssh
+    echo ""
+    echo -e "${GR}[+] Banner /etc/issue.net diperbarui!${NC}"
+    pause_enter
+}
+
+ws_resolve_color_hex() {
+    local raw="${1:-}" c hex
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+    c="${raw^^}"
+    case "$c" in
+        ""|NONE|DEFAULT|OFF|POLOS) printf '' ;;
+        RED|MERAH)                 printf '#FF3B30' ;;
+        GREEN|HIJAU)               printf '#00E676' ;;
+        LIME)                      printf '#76FF03' ;;
+        BLUE|BIRU)                 printf '#2979FF' ;;
+        CYAN|AQUA|BIRU_MUDA)       printf '#00E5FF' ;;
+        YELLOW|KUNING)             printf '#FFD600' ;;
+        GOLD|EMAS)                 printf '#FFC107' ;;
+        ORANGE|ORANYE)             printf '#FF9100' ;;
+        PURPLE|UNGU)               printf '#D500F9' ;;
+        MAGENTA)                   printf '#FF00FF' ;;
+        PINK|MERAH_MUDA)           printf '#FF4081' ;;
+        WHITE|PUTIH)               printf '#FFFFFF' ;;
+        GRAY|GREY|ABU)             printf '#B0BEC5' ;;
+        *)
+            hex="${c#\#}"
+            if [[ "$hex" =~ ^[0-9A-F]{6}$ ]]; then
+                printf '#%s' "$hex"
+            elif [[ "$hex" =~ ^[0-9A-F]{3}$ ]]; then
+                printf '#%s%s%s%s%s%s' "${hex:0:1}" "${hex:0:1}" "${hex:1:1}" "${hex:1:1}" "${hex:2:1}" "${hex:2:1}"
+            else
+                return 1
+            fi
+            ;;
+    esac
+}
+
+ws_color_ansi() {
+    local hex="${1#\#}"
+    if [[ "$hex" =~ ^[0-9A-Fa-f]{6}$ ]]; then
+        printf '\033[1;38;2;%d;%d;%dm' "0x${hex:0:2}" "0x${hex:2:2}" "0x${hex:4:2}"
+    else
+        printf '%s' "$TH"
+    fi
+}
+
+ws_format_response() {
+    local txt="${WS_RESPONSE//$'\r'/}" hex=""
+    txt="${txt//$'\n'/}"
+    hex="$(ws_resolve_color_hex "${WS_RESPONSE_COLOR:-}" 2>/dev/null || true)"
+    if [[ -n "$hex" && "${txt,,}" != *"<font"* ]]; then
+        printf '<font color="%s">%s</font>' "$hex" "$txt"
+    else
+        printf '%s' "$txt"
+    fi
+}
+
+ws_test_live_101() {
+    local r80 r443
+    r80=$(curl -sS -D - -o /dev/null --max-time 2 \
+        -H "Upgrade: websocket" -H "Connection: Upgrade" \
+        http://127.0.0.1:80/ssh-ws 2>/dev/null | head -n1 | tr -d '\r' || true)
+    r443=$(curl -k --http1.1 -sS -D - -o /dev/null --max-time 2 \
+        -H "Upgrade: websocket" -H "Connection: Upgrade" \
+        https://127.0.0.1:443/ssh-ws 2>/dev/null | head -n1 | tr -d '\r' || true)
+    echo -e "  Port 80  (Nginx)   : ${GR}${r80:-<tidak ada respon>}${NC}"
+    echo -e "  Port 443 (HAProxy) : ${GR}${r443:-<tidak ada respon>}${NC}"
+    echo -e "  ${DIM}Catatan: jika client lewat Proxy Bug Cloudflare, edge Cloudflare${NC}"
+    echo -e "  ${DIM}menimpa status 101 menjadi 'Switching Protocols'. Gunakan jalur${NC}"
+    echo -e "  ${DIM}Direct/SNI ke IP/domain DNS-Only agar teks & warna custom tampil.${NC}"
+}
+
+feature_change_respon() {
+    local ROPT NRESP NCOL hex ansi_col col_label out_resp norm
+    while true; do
+        clear
+        print_dbl
+        print_center "[ CHANGE RESPON SSH-WS (HTTP 101) ]" "$TH"
+        print_dbl
+        hex="$(ws_resolve_color_hex "${WS_RESPONSE_COLOR:-}" 2>/dev/null || true)"
+        if [[ -n "$hex" ]]; then
+            ansi_col="$(ws_color_ansi "$hex")"
+            if [[ "${WS_RESPONSE_COLOR^^}" == "$hex" || "#${WS_RESPONSE_COLOR^^}" == "$hex" ]]; then
+                col_label="${hex}"
+            else
+                col_label="${WS_RESPONSE_COLOR^^} (${hex})"
+            fi
+        else
+            ansi_col="$TH"
+            col_label="Polos (tanpa warna)"
+        fi
+        out_resp="$(ws_format_response)"
+        echo -e "  Teks respon     : ${ansi_col}${WS_RESPONSE}${NC}"
+        echo -e "  Warna respon    : ${ansi_col}${col_label}${NC}"
+        echo -e "  Output HTTP 101 : ${DIM}HTTP/1.1 101 ${out_resp}${NC}"
+        print_sgl
+        echo "  [1] Ubah teks respon (contoh: Switching Protocols / OK / ${SCRIPT_NAME})"
+        echo "  [2] Ubah warna respon (alias: GREEN/BLUE/RED/... atau hex: #00FF00)"
+        echo "  [3] Reset default (Switching Protocols, tanpa warna)"
+        echo "  [4] Tes respon live HTTP 101 (port 80 & 443)"
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-4]: " ROPT
+        case "$ROPT" in
+            1)
+                read -rp "Teks respon baru: " NRESP
+                NRESP="${NRESP//$'\r'/}"
+                NRESP="${NRESP//$'\n'/}"
+                if [[ -n "$NRESP" ]]; then
+                    WS_RESPONSE="$NRESP"
+                    save_conf
+                    systemctl restart ssh-ws 2>/dev/null || true
+                    echo -e "${GR}[+] Respon SSH-WS diubah ke: HTTP/1.1 101 $(ws_format_response)${NC}"
+                fi
+                pause_enter
+                ;;
+            2)
+                print_sgl
+                echo -e "  ${WH}Alias warna tersedia:${NC}"
+                printf "    %bRED%b     (#FF3B30)   %bGREEN%b   (#00E676)   %bBLUE%b    (#2979FF)\n" \
+                    "$(ws_color_ansi '#FF3B30')" "$NC" "$(ws_color_ansi '#00E676')" "$NC" "$(ws_color_ansi '#2979FF')" "$NC"
+                printf "    %bCYAN%b    (#00E5FF)   %bYELLOW%b  (#FFD600)   %bPURPLE%b  (#D500F9)\n" \
+                    "$(ws_color_ansi '#00E5FF')" "$NC" "$(ws_color_ansi '#FFD600')" "$NC" "$(ws_color_ansi '#D500F9')" "$NC"
+                printf "    %bORANGE%b  (#FF9100)   %bPINK%b    (#FF4081)   %bLIME%b    (#76FF03)\n" \
+                    "$(ws_color_ansi '#FF9100')" "$NC" "$(ws_color_ansi '#FF4081')" "$NC" "$(ws_color_ansi '#76FF03')" "$NC"
+                printf "    %bGOLD%b    (#FFC107)   %bMAGENTA%b (#FF00FF)   %bWHITE%b   (#FFFFFF)\n" \
+                    "$(ws_color_ansi '#FFC107')" "$NC" "$(ws_color_ansi '#FF00FF')" "$NC" "$(ws_color_ansi '#FFFFFF')" "$NC"
+                echo -e "    ${DIM}Atau ketik kode hex (#00FF7F / 00FF7F / #0F0) atau NONE untuk polos.${NC}"
+                print_sgl
+                read -rp "Warna baru (alias/hex/NONE): " NCOL
+                NCOL="${NCOL#"${NCOL%%[![:space:]]*}"}"
+                NCOL="${NCOL%"${NCOL##*[![:space:]]}"}"
+                if [[ -z "$NCOL" ]]; then
+                    echo -e "${YL}[!] Dibatalkan (input kosong).${NC}"
+                elif hex="$(ws_resolve_color_hex "$NCOL")"; then
+                    norm="${NCOL^^}"
+                    if [[ -z "$hex" ]]; then
+                        WS_RESPONSE_COLOR=""
+                    elif [[ "${norm#\#}" =~ ^[0-9A-F]{3}$ || "${norm#\#}" =~ ^[0-9A-F]{6}$ ]]; then
+                        WS_RESPONSE_COLOR="$hex"
+                    else
+                        WS_RESPONSE_COLOR="$norm"
+                    fi
+                    save_conf
+                    systemctl restart ssh-ws 2>/dev/null || true
+                    echo -e "${GR}[+] Warna respon diubah. Output: HTTP/1.1 101 $(ws_format_response)${NC}"
+                else
+                    echo -e "${RD}[-] Warna tidak dikenali: '${NCOL}'. Gunakan alias (GREEN/BLUE/RED/...) atau hex (#RRGGBB).${NC}"
+                fi
+                pause_enter
+                ;;
+            3)
+                WS_RESPONSE="Switching Protocols"
+                WS_RESPONSE_COLOR=""
+                save_conf
+                systemctl restart ssh-ws 2>/dev/null || true
+                echo -e "${GR}[+] Respon SSH-WS direset ke default (polos).${NC}"
+                pause_enter
+                ;;
+            4)
+                print_sgl
+                ws_test_live_101
+                pause_enter
+                ;;
+            0|"")
+                return
+                ;;
+        esac
+    done
+}
+
+feature_fix_haproxy() {
+    clear
+    print_dbl
+    print_center "[ FIX HAPROXY ]" "$TH"
+    print_dbl
+    mkdir -p /etc/haproxy
+    if [[ -f /etc/haproxy/fullchain.pem && -f /etc/haproxy/privkey.pem ]]; then
+        cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem
+    elif [[ -f /etc/nginx/ssl/server.crt && -f /etc/nginx/ssl/server.key ]]; then
+        cat /etc/nginx/ssl/server.crt /etc/nginx/ssl/server.key > /etc/haproxy/hap.pem
+    else
+        mkdir -p /etc/nginx/ssl
+        openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+            -keyout /etc/nginx/ssl/server.key -out /etc/nginx/ssl/server.crt \
+            -subj "/C=ID/ST=Jakarta/L=Jakarta/O=VPN/CN=$(get_domain)" >/dev/null 2>&1
+        cat /etc/nginx/ssl/server.crt /etc/nginx/ssl/server.key > /etc/haproxy/hap.pem
+    fi
+    chmod 600 /etc/haproxy/hap.pem
+    if haproxy -c -f /etc/haproxy/haproxy.cfg; then
+        systemctl reset-failed haproxy 2>/dev/null || true
+        systemctl restart haproxy
+        echo -e "${GR}[+] HAProxy berhasil diperbaiki dan direstart.${NC}"
+    else
+        echo -e "${RD}[-] Konfigurasi /etc/haproxy/haproxy.cfg bermasalah.${NC}"
+    fi
+    pause_enter
+}
+
+feature_fix_domain() {
+    clear
+    print_dbl
+    print_center "[ FIX DOMAIN & SSL ]" "$TH"
+    print_dbl
+    local dom
+    dom=$(get_domain)
+    echo -e "  Domain terdeteksi: ${TH}${dom}${NC}"
+    if [[ -z "$dom" || "$dom" == "$MY_IP" ]]; then
+        echo -e "${YL}[!] Belum ada domain terpasang. Gunakan menu Change Domain.${NC}"
+        pause_enter
+        return
+    fi
+    if nginx -t; then
+        systemctl reload nginx
+        echo -e "${GR}[+] Nginx OK.${NC}"
+    else
+        echo -e "${RD}[-] Nginx config error!${NC}"
+        pause_enter; return
+    fi
+    if [[ -x /root/.acme.sh/acme.sh ]]; then
+        echo "[*] Memperbarui pemasangan SSL untuk ${dom}..."
+        /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$dom" -w /var/www/html --force || true
+        /root/.acme.sh/acme.sh --install-cert -d "$dom" \
+            --fullchain-file /etc/haproxy/fullchain.pem \
+            --key-file /etc/haproxy/privkey.pem \
+            --reloadcmd "cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem && chmod 600 /etc/haproxy/hap.pem && (systemctl reload haproxy 2>/dev/null || systemctl restart haproxy)" || true
+        systemctl reload nginx 2>/dev/null || true
+        echo -e "${GR}[+] Fix Domain & SSL selesai.${NC}"
+    else
+        echo -e "${YL}[!] acme.sh tidak ditemukan.${NC}"
+    fi
+    pause_enter
+}
+
+feature_bot_whatsapp() {
+    local wa_conf="/etc/tunnel/wa-bot.conf"
+    local WA_API_URL="" WA_TOKEN="" WA_TARGET="" WA_ENABLED=0
+    # shellcheck disable=SC1090
+    [[ -f "$wa_conf" ]] && source "$wa_conf"
+    clear
+    print_dbl
+    print_center "[ INSTALL / CONFIG BOT WHATSAPP ]" "$TH"
+    print_dbl
+    echo -e "  Status  : $([[ "${WA_ENABLED:-0}" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+    echo -e "  API URL : ${TH}${WA_API_URL:-belum diatur}${NC}"
+    echo -e "  Target  : ${TH}${WA_TARGET:-belum diatur}${NC}"
+    print_sgl
+    echo "  [1] Atur Gateway URL, Token & Nomor Tujuan"
+    echo "  [2] Aktif/Nonaktifkan Bot WhatsApp"
+    echo "  [3] Kirim Pesan Test"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-3]: " WOPT
+    case "$WOPT" in
+        1)
+            read -rp "API Gateway URL (mis. https://api.fonnte.com/send) : " NURL
+            read -rp "API Token                                          : " NTOK
+            read -rp "Nomor WA Tujuan (mis. 62812xxxx)                   : " NTGT
+            if [[ -n "$NURL" && -n "$NTGT" ]]; then
+                cat > "$wa_conf" << EOF
+WA_API_URL="${NURL}"
+WA_TOKEN="${NTOK}"
+WA_TARGET="${NTGT}"
+WA_ENABLED=1
+EOF
+                chmod 600 "$wa_conf"
+                echo -e "${GR}[+] Konfigurasi Bot WhatsApp tersimpan.${NC}"
+            else
+                echo -e "${RD}[-] URL dan nomor tujuan tidak boleh kosong.${NC}"
+            fi
+            pause_enter
+            ;;
+        2)
+            WA_ENABLED=$(( 1 - ${WA_ENABLED:-0} ))
+            cat > "$wa_conf" << EOF
+WA_API_URL="${WA_API_URL}"
+WA_TOKEN="${WA_TOKEN}"
+WA_TARGET="${WA_TARGET}"
+WA_ENABLED=${WA_ENABLED}
+EOF
+            chmod 600 "$wa_conf"
+            echo -e "${GR}[+] Status Bot WhatsApp diperbarui.${NC}"
+            sleep 1
+            ;;
+        3)
+            if [[ -n "$WA_API_URL" && -n "$WA_TARGET" ]]; then
+                if curl -fsS --max-time 8 -X POST "$WA_API_URL" \
+                    -H "Authorization: ${WA_TOKEN}" \
+                    -d "target=${WA_TARGET}" \
+                    --data-urlencode "message=Test dari ${SCRIPT_NAME} (${MY_IP})" >/dev/null 2>&1; then
+                    echo -e "${GR}[+] Pesan test WhatsApp terkirim!${NC}"
+                else
+                    echo -e "${RD}[-] Gagal mengirim pesan (cek URL/Token/koneksi).${NC}"
+                fi
+            else
+                echo -e "${YL}[!] Atur konfigurasi Bot WhatsApp dulu.${NC}"
+            fi
+            pause_enter
+            ;;
+    esac
+}
+
+feature_clear_cache() {
+    clear
+    print_dbl
+    print_center "[ CLEAR RAM CACHE ]" "$TH"
+    print_dbl
+    echo -e "  RAM sebelum : ${YL}$(get_ram_usage)${NC}"
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+    echo -e "  RAM sesudah : ${GR}$(get_ram_usage)${NC}"
+    echo -e "${GR}[+] Cache RAM dibersihkan.${NC}"
+    pause_enter
+}
+
+sync_autoclean_cron() {
+    local cron_f="/etc/cron.d/tunnel-auto-clean"
+    local hrs="${AUTO_CLEAN_HOURS:-6}"
+    if [[ "${AUTO_CLEAN_LOGS:-1}" -eq 1 ]]; then
+        local expr="0 */${hrs} * * *"
+        [[ "$hrs" -ge 24 ]] && expr="0 4 * * *"
+        cat > "$cron_f" << EOF
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+${expr} root /usr/local/bin/tunnel-clean >/dev/null 2>&1
+EOF
+    else
+        rm -f "$cron_f"
+    fi
+}
+
+feature_clear_logs() {
+    while true; do
+        clear
+        print_dbl
+        print_center "[ CLEAR LOGS & AUTO CLEAN ]" "$TH"
+        print_dbl
+        if [[ "${AUTO_CLEAN_LOGS:-1}" -eq 1 ]]; then
+            echo -e "  Auto Bersih Log : ${GR}ON${NC} (otomatis setiap ${TH}${AUTO_CLEAN_HOURS} jam${NC})"
+        else
+            echo -e "  Auto Bersih Log : ${RD}OFF${NC}"
+        fi
+        echo "  Target          : Xray, Nginx, HAProxy, Limit Log, Journald & Cache RAM"
+        print_sgl
+        echo "  [1] Bersihkan Log & Cache Sekarang"
+        echo "  [2] Aktif / Nonaktifkan Auto Bersih Log"
+        echo "  [3] Ubah Interval Auto Bersih (3 / 6 / 12 / 24 jam)"
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-3]: " CLOPT
+        case "$CLOPT" in
+            1)
+                if [[ -x /usr/local/bin/tunnel-clean ]]; then
+                    /usr/local/bin/tunnel-clean --force
+                else
+                    for lf in /var/log/xray/access.log /var/log/xray/error.log /var/log/nginx/access.log /var/log/nginx/error.log /var/log/tunnel-limit.log; do
+                        [[ -f "$lf" ]] && : > "$lf"
+                    done
+                    journalctl --vacuum-size=32M --vacuum-time=2d >/dev/null 2>&1 || true
+                    sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+                fi
+                echo -e "${GR}[+] Log service, journal, dan cache RAM dibersihkan.${NC}"
+                pause_enter
+                ;;
+            2)
+                AUTO_CLEAN_LOGS=$(( 1 - ${AUTO_CLEAN_LOGS:-1} ))
+                save_conf
+                sync_autoclean_cron
+                echo -e "${GR}[+] Auto Bersih Log diubah ke: $([[ "$AUTO_CLEAN_LOGS" -eq 1 ]] && echo "ON (tiap ${AUTO_CLEAN_HOURS} jam)" || echo "OFF").${NC}"
+                sleep 1
+                ;;
+            3)
+                read -rp "Interval jam (3 / 6 / 12 / 24): " IH
+                if [[ "$IH" =~ ^(3|6|12|24)$ ]]; then
+                    AUTO_CLEAN_HOURS="$IH"
+                    save_conf
+                    sync_autoclean_cron
+                    echo -e "${GR}[+] Interval Auto Bersih Log diubah ke setiap ${IH} jam.${NC}"
+                else
+                    echo -e "${RD}[-] Pilih 3, 6, 12, atau 24.${NC}"
+                fi
+                sleep 1
+                ;;
+            *) return ;;
+        esac
+    done
+}
+
+feature_clear_cache_file() {
+    clear
+    print_dbl
+    print_center "[ CLEAR CACHE FILE ]" "$TH"
+    print_dbl
+    apt-get clean >/dev/null 2>&1 || true
+    rm -rf /tmp/tun-* 2>/dev/null || true
+    echo -e "${GR}[+] File cache APT dan file sementara dibersihkan.${NC}"
+    pause_enter
+}
+
+feature_info_ports() {
+    clear
+    ui_box_top
+    ui_row_center 17 "${TH}INFO SERVICE PORT${NC}"
+    ui_section "SSH & VPN"
+    ui_info_row "OpenSSH" "22, 109, 143, 442"             "$WH"
+    ui_info_row "SSH WS"  "80 (HTTP), 2082 (internal)"    "$WH"
+    ui_info_row "SSH TLS" "443 (HAProxy Direct & WS TLS)" "$WH"
+    ui_info_row "BadVPN"  "7100, 7200, 7300 (UDPGW)"      "$WH"
+    ui_info_row "OpenVPN" "1194 (UDP PAM)"                "$WH"
+    ui_section "XRAY CORE"
+    ui_info_row "WS"      "80, 443 (/vless, /vmess, /trojan)" "$WH"
+    ui_info_row "gRPC"    "443 H2 (vless/vmess/trojan-grpc)"  "$WH"
+    ui_info_row "HTTPUp"  "80, 443 (/*-hu)"                   "$WH"
+    ui_info_row "XHTTP"   "80, 443 (/*-xhttp)"                "$WH"
+    ui_info_row "SS"      "8388 TCP/UDP (chacha20-poly1305)"  "$WH"
+    ui_box_bot
+    pause_enter
+}
+
+feature_info_system() {
+    clear
+    local os_n kern arch cpu_m disk_s virt_s
+    os_n=$(awk -F= '/^PRETTY_NAME/{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null || echo "Linux")
+    kern=$(uname -r)
+    arch=$(uname -m)
+    cpu_m=$(awk -F: '/model name/{gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || echo "Unknown")
+    disk_s=$(df -h / 2>/dev/null | awk 'NR==2{printf "%s / %s (%s)", $3, $2, $5}')
+    virt_s=$(systemd-detect-virt 2>/dev/null || echo "unknown")
+    ui_box_top
+    ui_row_center 18 "${TH}INFORMATION SYSTEM${NC}"
+    ui_section "HARDWARE & OS"
+    ui_info_row "OS"      "$os_n"            "$WH"
+    ui_info_row "Kernel"  "$kern ($arch)"    "$WH"
+    ui_info_row "CPU"     "$cpu_m"           "$WH"
+    ui_info_row "Usage"   "$(get_cpu_usage)" "$WH"
+    ui_info_row "RAM"     "$(get_ram_usage)" "$WH"
+    ui_info_row "Disk"    "${disk_s:-N/A}"   "$WH"
+    ui_info_row "Virt"    "$virt_s"          "$WH"
+    ui_section "NETWORK & SCRIPT"
+    ui_info_row "IP"      "${MY_IP:-N/A}"    "$WH"
+    ui_info_row "ISP"     "${ISP_CACHE:-Unknown}" "$WH"
+    ui_info_row "Domain"  "$(get_domain)"    "$TH"
+    ui_info_row "Client"  "$CLIENT_NAME"     "$WH"
+    ui_info_row "Script"  "$SCRIPT_NAME"     "$TH"
+    ui_box_bot
+    pause_enter
+}
+
+feature_backend_url() {
+    clear
+    print_dbl
+    print_center "[ ADD / CHANGE BACKEND URL ]" "$TH"
+    print_dbl
+    echo -e "  Backend URL saat ini : ${TH}${BACKEND_URL:-belum diatur}${NC}"
+    print_sgl
+    echo "  [1] Ubah Backend URL"
+    echo "  [2] Hapus Backend URL"
+    echo "  [0] Kembali"
+    echo ""
+    read -rp "Pilih [0-2]: " UOPT
+    case "$UOPT" in
+        1)
+            read -rp "Masukkan Backend URL (mis. https://api.domain.com): " NURL
+            if [[ -n "$NURL" ]]; then
+                BACKEND_URL="$NURL"
+                save_conf
+                echo -e "${GR}[+] Backend URL disimpan: ${BACKEND_URL}${NC}"
+            fi
+            pause_enter
+            ;;
+        2)
+            BACKEND_URL=""
+            save_conf
+            echo -e "${GR}[+] Backend URL dihapus.${NC}"
+            pause_enter
+            ;;
+    esac
+}
+
+apply_idle_disconnect() {
+    local hap_cfg="/etc/haproxy/haproxy.cfg" hap_t="3600s"
+    if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]]; then
+        local secs=$(( ${IDLE_KICK_MINS:-5} * 60 ))
+        (( secs < 120 )) && secs=120
+        hap_t="${secs}s"
+    fi
+    if [[ -f "$hap_cfg" ]]; then
+        sed -i -E "s|^([[:space:]]*timeout[[:space:]]+(client|server|tunnel)[[:space:]]+).*|\1${hap_t}|" "$hap_cfg"
+        if haproxy -c -f "$hap_cfg" >/dev/null 2>&1; then
+            systemctl reload haproxy >/dev/null 2>&1 || systemctl restart haproxy >/dev/null 2>&1 || true
+        fi
+    fi
+    /usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
+    /usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true
+    systemctl restart ssh-ws >/dev/null 2>&1 || true
+}
+
+feature_idle_disconnect() {
+    while true; do
+        clear
+        print_dbl
+        print_center "[ IDLE CONNECTION DISCONNECT ]" "$TH"
+        print_dbl
+        if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]]; then
+            echo -e "  Status  : ${GR}ON${NC} (putus otomatis setelah ${TH}${IDLE_KICK_MINS} menit${NC} idle)"
+        else
+            echo -e "  Status  : ${YL}OFF${NC} (koneksi idle / keep-alive semalaman dibiarkan)"
+        fi
+        echo -e "  Durasi  : ${TH}${IDLE_KICK_MINS} menit${NC}"
+        echo "  Berlaku : Xray (connIdle), OpenSSH, SSH-WS, HAProxy, OpenVPN"
+        echo "  * OFF cocok untuk user SSH payload keep-alive semalaman."
+        echo "  * ON  cocok untuk otomatis memutus sesi lama yang idle."
+        print_sgl
+        echo "  [1] Aktif / Nonaktifkan Idle Disconnect"
+        echo "  [2] Ubah durasi timeout idle (menit)"
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-2]: " IOPT
+        case "$IOPT" in
+            1)
+                IDLE_DISCONNECT_ENABLED=$(( 1 - ${IDLE_DISCONNECT_ENABLED:-0} ))
+                save_conf
+                echo "[*] Menerapkan perubahan ke Xray, HAProxy, SSH-WS, OpenVPN..."
+                apply_idle_disconnect
+                echo -e "${GR}[+] Idle Disconnect diubah ke: $([[ "$IDLE_DISCONNECT_ENABLED" -eq 1 ]] && echo "ON (${IDLE_KICK_MINS}m)" || echo "OFF").${NC}"
+                sleep 1
+                ;;
+            2)
+                read -rp "Durasi idle sebelum diputus (menit, mis. 3 / 5 / 15 / 30): " M
+                if [[ "$M" =~ ^[0-9]+$ && "$M" -gt 0 ]]; then
+                    IDLE_KICK_MINS="$M"
+                    save_conf
+                    if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]]; then
+                        echo "[*] Menerapkan durasi baru (${IDLE_KICK_MINS} menit)..."
+                        apply_idle_disconnect
+                    fi
+                    echo -e "${GR}[+] Durasi idle diubah ke ${IDLE_KICK_MINS} menit.${NC}"
+                else
+                    echo -e "${RD}[-] Harus angka > 0.${NC}"
+                fi
+                sleep 1
+                ;;
+            *) return ;;
+        esac
+    done
+}
+
+apply_low_ram_mode() {
+    mkdir -p /etc/systemd/system/xray.service.d /etc/systemd/journald.conf.d
+    if [[ "${LOW_RAM_MODE:-0}" -eq 1 ]]; then
+        cat > /etc/systemd/system/xray.service.d/20-ratelimit.conf << 'XDROP'
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Environment="GOGC=40"
+Environment="GOMEMLIMIT=128MiB"
+XDROP
+        cat > /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf << 'JDROP'
+[Journal]
+SystemMaxUse=50M
+RuntimeMaxUse=32M
+MaxRetentionSec=2day
+JDROP
+        if [[ -f /etc/haproxy/haproxy.cfg ]]; then
+            sed -i -E 's|^([[:space:]]*maxconn[[:space:]]+)[0-9]+|\11024|' /etc/haproxy/haproxy.cfg
+            grep -q 'tune.bufsize' /etc/haproxy/haproxy.cfg || sed -i '/maxconn 1024/a\    tune.bufsize 16384\n    tune.maxrewrite 1024' /etc/haproxy/haproxy.cfg
+        fi
+        if [[ -f "$NGINX_CONF" ]]; then
+            grep -q 'access_log off;' "$NGINX_CONF" || sed -i '/server_name /a\    access_log off;' "$NGINX_CONF"
+        fi
+    else
+        cat > /etc/systemd/system/xray.service.d/20-ratelimit.conf << 'XDROP'
+[Unit]
+StartLimitIntervalSec=0
+XDROP
+        rm -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf
+        if [[ -f /etc/haproxy/haproxy.cfg ]]; then
+            sed -i -E 's|^([[:space:]]*maxconn[[:space:]]+)[0-9]+|\14096|' /etc/haproxy/haproxy.cfg
+            sed -i '/tune\.bufsize/d; /tune\.maxrewrite/d' /etc/haproxy/haproxy.cfg
+        fi
+        if [[ -f "$NGINX_CONF" ]]; then
+            sed -i '/access_log off;/d' "$NGINX_CONF"
+        fi
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+    if [[ -f /etc/haproxy/haproxy.cfg ]] && haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
+        systemctl reload haproxy >/dev/null 2>&1 || systemctl restart haproxy >/dev/null 2>&1 || true
+    fi
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || true
+    fi
+    systemctl restart xray >/dev/null 2>&1 || true
+}
+
+feature_low_ram_mode() {
+    while true; do
+        clear
+        print_dbl
+        print_center "[ OPTIMASI HEMAT RAM (OPSIONAL) ]" "$TH"
+        print_dbl
+        if [[ "${LOW_RAM_MODE:-0}" -eq 1 ]]; then
+            echo -e "  Status : ${GR}ON${NC} (Mode Hemat RAM aktif)"
+        else
+            echo -e "  Status : ${YL}OFF${NC} (Mode Normal / Default tanpa batas)"
+        fi
+        print_sgl
+        echo -e "  ${GR}Keuntungan (saat ON):${NC}"
+        echo "  + Heap Xray dibatasi (GOGC=40, GOMEMLIMIT=128MiB) -> RAM stabil."
+        echo "  + HAProxy maxconn 1024, Nginx access_log off, journald cap 50M."
+        echo "  + Cocok untuk VPS spek kecil (RAM 512MB - 1GB)."
+        echo ""
+        echo -e "  ${YL}Efek Samping (saat ON):${NC}"
+        echo "  - Saat user sangat ramai (>100 aktif), CPU Xray bisa sedikit naik."
+        echo "  - Batas koneksi TLS :443 HAProxy turun dari 4096 ke 1024."
+        echo "  - Log akses Nginx dimatikan & histori journald maks 2 hari."
+        print_sgl
+        if [[ "${LOW_RAM_MODE:-0}" -eq 1 ]]; then
+            echo "  [1] Nonaktifkan (Kembali ke Mode Normal / Default)"
+        else
+            echo "  [1] Aktifkan Mode Hemat RAM (Low-RAM ON)"
+        fi
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-1]: " LOPT
+        case "$LOPT" in
+            1)
+                LOW_RAM_MODE=$(( 1 - ${LOW_RAM_MODE:-0} ))
+                save_conf
+                echo "[*] Menerapkan konfigurasi ke Xray, HAProxy, Nginx, Journald..."
+                apply_low_ram_mode
+                echo -e "${GR}[+] Low-RAM Mode diubah ke: $([[ "$LOW_RAM_MODE" -eq 1 ]] && echo "ON (Hemat RAM)" || echo "OFF (Normal/Default)").${NC}"
+                sleep 1
+                ;;
+            *) return ;;
+        esac
+    done
+}
+
+menu_features() {
+    while true; do
+        clear
+        local idle_lbl="OFF" ram_lbl="OFF"
+        [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]] && idle_lbl="ON ${IDLE_KICK_MINS}m"
+        [[ "${LOW_RAM_MODE:-0}" -eq 1 ]] && ram_lbl="ON"
+        ui_box_top
+        ui_row_center 19 "${TH}MENU MANAGER SYSTEM${NC}"
+
+        ui_section "SERVICE MANAGEMENT"
+        ui_menu_row "01" "Running Service"        "05" "SpeedTest (Ookla)"
+        ui_menu_row "02" "Restart Service"        "06" "Delete All Account Exp"
+        ui_menu_row "03" "Monitoring BW"
+        ui_menu_row "04" "Monitoring System"
+
+        ui_section "ADMINISTRATION"
+        ui_menu_row "07" "Factory Reset"          "09" "Pointing Domain"
+        ui_menu_row "08" "Rebuild VPS"            "10" "Auto-Reboot"
+
+        ui_section "FIX & CONFIGURATION"
+        ui_menu_row "11" "Change Banner"          "14" "Fix HAProxy"
+        ui_menu_row "12" "Change Domain"          "15" "Fix Domain"
+        ui_menu_row "13" "Change Respon"          "16" "Install Bot WhatsApp"
+
+        ui_section "CLEANUP OPTIONS"
+        ui_menu_row "17" "Clear Cache"            "19" "Clear Cache File"
+        ui_menu_row "18" "Clear Logs"             "20" "Info Service Port"
+
+        ui_section "SYSTEM INFORMATION"
+        ui_menu_row "21" "Information System"     "22" "Add/Change Backend Url"
+        ui_menu_row "23" "Idle Timeout (${idle_lbl})" "24" "Low-RAM Mode (${ram_lbl})"
+
+        ui_box_mid
+        ui_row_center 42 "${TH}[25]${NC} ${WH}Back to Main Menu${NC}            ${RD}[x]${NC} ${WH}Exit${NC}"
+        ui_box_bot
+        echo ""
+        printf "  %b›%b %bSelect option [1-25, x]%b : " "$TH" "$NC" "$WH" "$NC"
+        read -r FOPT
+        case "$FOPT" in
+            1|01) menu_status_detail ;;
+            2|02) menu_restart_all ;;
+            3|03) feature_monitoring_bw ;;
+            4|04) feature_monitoring_sys ;;
+            5|05) feature_speedtest_ookla ;;
+            6|06) feature_delete_all_exp ;;
+            7|07) feature_factory_reset ;;
+            8|08) feature_rebuild_vps ;;
+            9|09) feature_pointing_domain ;;
+            10)   feature_auto_reboot ;;
+            11)   feature_change_banner ;;
+            12)   menu_domain ;;
+            13)   feature_change_respon ;;
+            14)   feature_fix_haproxy ;;
+            15)   feature_fix_domain ;;
+            16)   feature_bot_whatsapp ;;
+            17)   feature_clear_cache ;;
+            18)   feature_clear_logs ;;
+            19)   feature_clear_cache_file ;;
+            20)   feature_info_ports ;;
+            21)   feature_info_system ;;
+            22)   feature_backend_url ;;
+            23)   feature_idle_disconnect ;;
+            24)   feature_low_ram_mode ;;
+            25|0|00) return ;;
+            x|X)  exit 0 ;;
+            *)    echo -e "  ${RD}Pilihan tidak valid.${NC}"; sleep 1 ;;
+        esac
+    done
+}
+
+# =====================================================================
 # MAIN LOOP
 # =====================================================================
 while true; do
     show_main_menu
-    read -rp "Select From option [1-11, r, or x] : " OPT
+    printf "  %b›%b %bSelect option [1-9, r, x]%b : " "$TH" "$NC" "$WH" "$NC"
+    read -r OPT
     case "$OPT" in
-        1) menu_ssh ;;
-        2) menu_xray ;;
-        3) menu_domain ;;
-        4) menu_warna ;;
-        5) menu_wireguard ;;
-        6) menu_status_detail ;;
-        7) menu_limit_monitor ;;
-        8) menu_restart_all ;;
-        9) menu_backup ;;
-        10) menu_banner_client ;;
-        11) menu_update ;;
+        1|01) menu_ssh ;;
+        2|02) menu_xray ;;
+        3|03) menu_bug_config ;;
+        4|04) menu_warna ;;
+        5|05) menu_bot_telegram ;;
+        6|06) menu_update ;;
+        7|07) menu_backup ;;
+        8|08) menu_features ;;
+        9|09) menu_script_name ;;
         r|R)
-            read -rp "Yakin reboot server sekarang? [y/N]: " RB
+            read -rp "  Yakin reboot server sekarang? [y/N]: " RB
             [[ "$RB" =~ ^[Yy]$ ]] && reboot
             ;;
-        x|X|0) exit 0 ;;
-        *) echo "Pilihan tidak valid."; sleep 1 ;;
+        x|X|0|00) exit 0 ;;
+        *) echo -e "  ${RD}Pilihan tidak valid.${NC}"; sleep 1 ;;
     esac
 done

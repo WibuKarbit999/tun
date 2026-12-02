@@ -10,18 +10,25 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
 ├── update.sh                 # Update menu/manager tanpa install ulang (akun aman)
 ├── config/
 │   ├── banner.txt            # Banner OpenSSH (/etc/issue.net)
-│   ├── haproxy.cfg           # HAProxy ALPN (h2, http/1.1, SSH-SSL)
+│   ├── haproxy.cfg           # HAProxy ALPN (:443 h2/http1.1/SSH-SSL) & OpenVPN SSL (:990)
 │   ├── nginx-tunneling.conf  # Nginx reverse proxy (:80, :8443, :8444)
 │   └── sshd-tunnel.conf      # OpenSSH multi-port & legacy KEX
 ├── install/
 │   ├── system.sh             # BBR, dependencies, vnstat, OpenSSH
 │   ├── badvpn.sh             # BadVPN UDPGW (7100, 7200, 7300)
 │   ├── nginx-haproxy.sh      # ssh-ws, acme.sh, Nginx, HAProxy
-│   ├── vpn.sh                # WireGuard & OpenVPN PAM
+│   ├── vpn.sh                # OpenVPN (UDP/TCP/SSL/WS-SSL PAM)
+│   ├── ohp.sh                # OpenVPN-WS (:2083) & OHP Server (SSH :8181, OpenVPN :8383)
+│   ├── udp-custom.sh         # SSH UDP Custom (:36712)
 │   └── xray.sh               # Xray-Core, managers, limit-guard, menu
 ├── sshws/
 │   ├── ssh-ws                # Pure-Bash Enhanced SSH-WS proxy
-│   └── ssh-ws.service        # Systemd unit ssh-ws
+│   ├── ssh-ws.service        # Systemd unit ssh-ws (:2082)
+│   ├── ovpn-ws               # Pure-Bash OpenVPN WebSocket proxy
+│   ├── ovpn-ws.service       # Systemd unit ovpn-ws (:2083)
+│   ├── ohp-handler           # Pure-Bash Open HTTP Puncher handler
+│   ├── ohp-ssh.service       # Systemd unit OHP SSH (:8181 -> OpenSSH :22)
+│   └── ohp-openvpn.service   # Systemd unit OHP OpenVPN (:8383 -> OpenVPN TCP :1194)
 └── menu/
     ├── tunnel-lib            # Fungsi bersama (warna, tabel Check Users, helper kuota)
     ├── menu                  # Panel kontrol interaktif
@@ -33,14 +40,21 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
 ## Fitur Utama
 - **OpenSSH Multi-Port (`22`, `109`, `143`, `442`)**: Banner + algoritma legacy (`diffie-hellman-group14-sha1`, `ssh-rsa`, `aes128-cbc`) untuk client Android.
 - **Universal `ssh-ws` (`80` & `443`)**: Mendukung semua variasi payload (`/`, `/ssh-ws`, `/trace`, `/cdn-cgi/trace`, double/split payload CDN, `Upgrade: ws` maupun `websocket`).
-- **HAProxy (`:443`) ALPN `h2,http/1.1` + Nginx (`:80`, `:8443`, `:8444` proxy_protocol)**: Real-IP forwarding untuk SSH-SSL Direct, HTTP/1.1, dan HTTP/2.
+- **SSH UDP Custom (`36712/UDP`)**: Autentikasi password sistem + iptables redirect aman mengecualikan port UDP aktif (`53`, `68`, `1194`, `7100-7300`, `8388`, `36712`).
+- **OHP Server (Open HTTP Puncher)**: OHP OpenSSH (`8181`) & OHP OpenVPN (`8383`), pure Bash + `socat`.
+- **HAProxy (`:443`, `:990`) ALPN `h2,http/1.1` + Nginx (`:80`, `:8443`, `:8444` proxy_protocol)**: Real-IP forwarding untuk SSH-SSL Direct, OpenVPN SSL (`:990`), OpenVPN WS-SSL (`/ovpn`), HTTP/1.1, dan HTTP/2.
 - **Xray Core (`WS`, `gRPC`, `HTTPUpgrade`, `XHTTP`, `Shadowsocks`)**:
-  - WS (`80`/`443`): `/vless`, `/vmess`, `/trojan`
-  - gRPC (`443` H2): `vless-grpc`, `vmess-grpc`, `trojan-grpc`
+  - WS (`80`/`443`): `/vless`, `/vmess`, `/trojan`, `/ss-ws`
+  - gRPC (`443` H2): `vless-grpc`, `vmess-grpc`, `trojan-grpc`, `ss-grpc`
   - HTTPUpgrade (`80`/`443`): `/vless-hu`, `/vmess-hu`, `/trojan-hu`
   - XHTTP (`80`/`443`): `/vless-xhttp`, `/vmess-xhttp`, `/trojan-xhttp`
-  - Shadowsocks (`8388` `chacha20-ietf-poly1305`)
-- **OpenVPN (`1194/UDP` PAM Auth)** terpadu dengan akun SSH/WS/SSL (`/root/client-udp-1194.ovpn`) + **WireGuard (`51820/UDP`)** + **BadVPN (`7100/7200/7300`)**.
+  - Shadowsocks Non-WS (`8388` `chacha20-ietf-poly1305`) + WS (`/ss-ws`) + gRPC (`ss-grpc`)
+- **OpenVPN Lengkap (PAM Auth)** terpadu dengan akun SSH:
+  - UDP `1194` (`/root/client-udp-1194.ovpn`, `10.9.0.0/24`)
+  - TCP `1194` (`/root/client-tcp-1194.ovpn`, `10.9.1.0/24`)
+  - SSL `990` (`/root/client-ssl-990.ovpn`, via HAProxy)
+  - WS-SSL `443 /ovpn` (`/root/client-ws-ssl.ovpn`, via `ovpn-ws` `:2083`)
+- **BadVPN (`7100/7200/7300`)** + panel status live `[ SHOW ALL SERVICE SYSTEM ]` (27 layanan).
 - **SSL Otomatis via `acme.sh`** (Let's Encrypt, pure shell) + verifikasi DNS 1–30x.
 - **Limit IP & Limit Kuota GB (`0 = unlimited`)** + **Trial per Menit** untuk SSH/WS/OVPN dan Xray (VMess, VLESS, Trojan, Shadowsocks per-user).
 - **Check Users**: tabel `Username | Kuota (pakai/limit) | Limit IP | Login IP` di menu SSH & Xray.

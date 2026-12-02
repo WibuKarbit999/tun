@@ -31,6 +31,9 @@ PURGE_SECS=$((EXPIRED_PURGE_DAYS * 86400))
 # ============================ SSH / WS / OPENVPN ============================
 "$SSHM" ovpn-account >/dev/null 2>&1 || true
 "$SSHM" sync-iptables >/dev/null 2>&1 || true     # hitung kuota + (un)block internet
+while IFS= read -r idle_line; do
+    [[ -n "$idle_line" ]] && log_event "$idle_line"
+done < <("$SSHM" kick-idle 2>/dev/null || true)
 
 declare -A SC=()
 while read -r u c; do [[ -n "$u" ]] && SC["$u"]="$c"; done < <("$SSHM" login-counts 2>/dev/null)

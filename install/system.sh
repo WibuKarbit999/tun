@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[1/5] Optimasi Kernel (BBR), Dependencies & OpenSSH...${NC}"
+echo -e "${YELLOW}[1/7] Optimasi Kernel (BBR), Dependencies & OpenSSH...${NC}"
 cat <<'EOF' > /etc/sysctl.d/99-tunnel.conf
 net.ipv4.ip_forward=1
 net.core.default_qdisc=fq
@@ -25,7 +25,7 @@ apt-get install "${APT_OPTS[@]}" \
     curl wget git ca-certificates openssl \
     jq socat cron util-linux procps iproute2 iptables ethtool \
     netfilter-persistent iptables-persistent \
-    openvpn easy-rsa wireguard qrencode vnstat \
+    openvpn easy-rsa vnstat \
     nginx haproxy cmake build-essential
 systemctl enable --now cron > /dev/null 2>&1 || true
 systemctl enable --now vnstat > /dev/null 2>&1 || true

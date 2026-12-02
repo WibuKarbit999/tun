@@ -7,7 +7,9 @@ source "${TUNNEL_LIB:-/usr/local/lib/tunnel-lib}"
 DB_PATH="${DB_PATH:-/etc/tunnel/ssh-accounts.db}"
 NGINX_CONF="/etc/nginx/sites-available/tunneling"
 OVPN_STATUS="${OVPN_STATUS:-/var/log/openvpn/openvpn-status.log}"
+OVPN_TCP_STATUS="${OVPN_TCP_STATUS:-/var/log/openvpn/openvpn-tcp-status.log}"
 OVPN_SOCK="/run/openvpn-server.sock"
+OVPN_TCP_SOCK="/run/openvpn-tcp.sock"
 OVPN_STATE="${USAGE_DIR}/ovpn.state"
 SSH_PORT_FILTER='( sport = :22 or sport = :109 or sport = :143 or sport = :442 )'
 SSH_PORT_LIST="22,109,143,442"
@@ -45,57 +47,166 @@ need_user() { user_exists "$1" || { echo "[-] Akun '$1' tidak ditemukan."; exit 
 
 # ---------------------------------------------------------------- OPENVPN
 ovpn_kill() {
-    [[ -S "$OVPN_SOCK" ]] || return 0
-    printf 'kill %s\nquit\n' "$1" | timeout 3 socat - "UNIX-CONNECT:${OVPN_SOCK}" >/dev/null 2>&1 || true
+    local sock
+    for sock in "$OVPN_SOCK" "$OVPN_TCP_SOCK"; do
+        [[ -S "$sock" ]] || continue
+        printf 'kill %s\nquit\n' "$1" | timeout 3 socat - "UNIX-CONNECT:${sock}" >/dev/null 2>&1 || true
+    done
 }
 
-# Akumulasi byte OpenVPN per sesi (status-version 2) ke file usage akun.
+# Akumulasi byte OpenVPN (UDP & TCP) per sesi (status-version 2) ke file usage akun.
 cmd_ovpn_account() {
-    [[ -f "$OVPN_STATUS" ]] || return 0
+    [[ -f "$OVPN_STATUS" || -f "$OVPN_TCP_STATUS" ]] || return 0
     declare -A OLD=() NEW=()
     local key b
     if [[ -f "$OVPN_STATE" ]]; then
         while read -r key b; do [[ -n "$key" ]] && OLD["$key"]="$b"; done < "$OVPN_STATE"
     fi
-    local tag cn real virt v6 rx tx since sincet rest cur delta prev uf
-    while IFS=, read -r tag cn real virt v6 rx tx since sincet rest; do
-        [[ "$tag" == "CLIENT_LIST" && "$rx" =~ ^[0-9]+$ && "$tx" =~ ^[0-9]+$ ]] || continue
-        key="${cn}|${real}|${sincet}"
-        cur=$((rx + tx))
-        delta=$((cur - ${OLD[$key]:-0}))
-        [[ $delta -lt 0 ]] && delta=$cur
-        NEW["$key"]="$cur"
-        if [[ $delta -gt 0 ]]; then
-            uf="${USAGE_DIR}/ssh_${cn}.bytes"
-            prev=$(get_bytes "ssh_${cn}")
-            echo $((prev + delta)) > "$uf"
-        fi
-    done < "$OVPN_STATUS"
+    local pair mode sf tag cn real virt v6 rx tx since sincet rest cur delta prev uf
+    for pair in "udp:${OVPN_STATUS}" "tcp:${OVPN_TCP_STATUS}"; do
+        mode="${pair%%:*}"; sf="${pair#*:}"
+        [[ -f "$sf" ]] || continue
+        while IFS=, read -r tag cn real virt v6 rx tx since sincet rest; do
+            [[ "$tag" == "CLIENT_LIST" && "$rx" =~ ^[0-9]+$ && "$tx" =~ ^[0-9]+$ ]] || continue
+            key="${mode}|${cn}|${real}|${sincet}"
+            cur=$((rx + tx))
+            delta=$((cur - ${OLD[$key]:-0}))
+            [[ $delta -lt 0 ]] && delta=$cur
+            NEW["$key"]="$cur"
+            if [[ $delta -gt 0 ]]; then
+                uf="${USAGE_DIR}/ssh_${cn}.bytes"
+                prev=$(get_bytes "ssh_${cn}")
+                echo $((prev + delta)) > "$uf"
+            fi
+        done < "$sf"
+    done
     : > "${OVPN_STATE}.tmp"
     for key in "${!NEW[@]}"; do echo "$key ${NEW[$key]}" >> "${OVPN_STATE}.tmp"; done
     mv "${OVPN_STATE}.tmp" "$OVPN_STATE"
 }
 
-cmd_ensure_openvpn() {
-    local f=/etc/openvpn/server.conf changed=0
-    [[ -f "$f" ]] || { echo "[-] $f tidak ada."; return 0; }
-    if ! grep -q '^status-version 2' "$f"; then
-        sed -i -E 's|^status .*|status /var/log/openvpn/openvpn-status.log 10|' "$f"
-        echo "status-version 2" >> "$f"; changed=1
+write_ovpn_client_if_missing() {
+    local out="$1" proto="$2" port="$3" extra="${4:-}" host
+    [[ -f "$out" ]] && return 0
+    [[ -f /etc/openvpn/server/ca.crt && -f /etc/openvpn/server/ta.key ]] || return 0
+    host=$(get_host)
+    cat > "$out" << OVPNEOF
+client
+dev tun
+proto ${proto}
+remote ${host} ${port}
+${extra}resolv-retry infinite
+nobind
+persist-key
+persist-tun
+auth-user-pass
+cipher AES-256-CBC
+remote-cert-tls server
+key-direction 1
+verb 3
+<ca>
+$(cat /etc/openvpn/server/ca.crt)
+</ca>
+<tls-auth>
+$(cat /etc/openvpn/server/ta.key)
+</tls-auth>
+OVPNEOF
+}
+
+ensure_ovpn_unit() {
+    local conf="$1" unit="$2" status_file="$3" sock="$4" changed=0
+    [[ -f "$conf" ]] || return 1
+    if ! grep -q '^status-version 2' "$conf"; then
+        sed -i -E "s|^status .*|status ${status_file} 10|" "$conf"
+        echo "status-version 2" >> "$conf"; changed=1
     fi
-    if ! grep -q '^management ' "$f"; then
-        echo "management ${OVPN_SOCK} unix" >> "$f"; changed=1
+    if ! grep -q '^management ' "$conf"; then
+        echo "management ${sock} unix" >> "$conf"; changed=1
     fi
-    if [[ $changed -eq 0 ]] && systemctl is-active openvpn@server >/dev/null 2>&1; then
-        if [[ ! -S "$OVPN_SOCK" ]] || { [[ -f "$OVPN_STATUS" ]] && ! grep -q '^HEADER,CLIENT_LIST' "$OVPN_STATUS" 2>/dev/null; }; then
+    if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]]; then
+        local idle_s=$(( ${IDLE_KICK_MINS:-5} * 60 ))
+        if ! grep -qx "inactive ${idle_s}" "$conf"; then
+            sed -i '/^inactive /d' "$conf"
+            echo "inactive ${idle_s}" >> "$conf"; changed=1
+        fi
+    else
+        if grep -q '^inactive ' "$conf"; then
+            sed -i '/^inactive /d' "$conf"; changed=1
+        fi
+    fi
+    if [[ $changed -eq 0 ]] && systemctl is-active "$unit" >/dev/null 2>&1; then
+        if [[ ! -S "$sock" ]] || { [[ -f "$status_file" ]] && ! grep -q '^HEADER,CLIENT_LIST' "$status_file" 2>/dev/null; }; then
             changed=1
         fi
     fi
     if [[ $changed -eq 1 ]]; then
-        systemctl restart openvpn@server >/dev/null 2>&1 || true
-        echo "[+] OpenVPN dikonfigurasi ulang (status-version 2 + management socket)."
+        systemctl restart "$unit" >/dev/null 2>&1 || true
+        return 0
+    fi
+    return 2
+}
+
+cmd_ensure_openvpn() {
+    local any_changed=0 iface
+    if [[ -f /etc/openvpn/server.conf ]]; then
+        ensure_ovpn_unit /etc/openvpn/server.conf openvpn@server "$OVPN_STATUS" "$OVPN_SOCK" && any_changed=1 || true
     else
-        echo "[+] OpenVPN sudah up-to-date."
+        echo "[-] /etc/openvpn/server.conf tidak ada."
+    fi
+
+    if [[ ! -f /etc/openvpn/tcp.conf && -f /etc/openvpn/server/ca.crt && -f /etc/openvpn/server/ta.key ]]; then
+        mkdir -p /var/log/openvpn
+        cat <<'EOF' > /etc/openvpn/tcp.conf
+port 1194
+proto tcp
+dev tun
+ca   /etc/openvpn/server/ca.crt
+cert /etc/openvpn/server/server.crt
+key  /etc/openvpn/server/server.key
+dh   /etc/openvpn/server/dh.pem
+tls-auth /etc/openvpn/server/ta.key 0
+server 10.9.1.0 255.255.255.0
+ifconfig-pool-persist /var/log/openvpn/ipp-tcp.txt
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 1.1.1.1"
+push "dhcp-option DNS 8.8.8.8"
+keepalive 10 120
+cipher AES-256-CBC
+user nobody
+group nogroup
+persist-key
+persist-tun
+status /var/log/openvpn/openvpn-tcp-status.log 10
+status-version 2
+management /run/openvpn-tcp.sock unix
+verb 3
+plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login
+verify-client-cert none
+username-as-common-name
+EOF
+        if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]]; then
+            echo "inactive $(( ${IDLE_KICK_MINS:-5} * 60 ))" >> /etc/openvpn/tcp.conf
+        fi
+        iface=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1)
+        [[ -z "$iface" ]] && iface="eth0"
+        if command -v iptables >/dev/null 2>&1; then
+            iptables -t nat -C POSTROUTING -s 10.9.1.0/24 -o "$iface" -j MASQUERADE 2>/dev/null || \
+                iptables -t nat -A POSTROUTING -s 10.9.1.0/24 -o "$iface" -j MASQUERADE 2>/dev/null || true
+        fi
+        systemctl enable --now openvpn@tcp >/dev/null 2>&1 || true
+        any_changed=1
+    elif [[ -f /etc/openvpn/tcp.conf ]]; then
+        ensure_ovpn_unit /etc/openvpn/tcp.conf openvpn@tcp "$OVPN_TCP_STATUS" "$OVPN_TCP_SOCK" && any_changed=1 || true
+    fi
+
+    write_ovpn_client_if_missing /root/client-tcp-1194.ovpn tcp 1194
+    write_ovpn_client_if_missing /root/client-ssl-990.ovpn  tcp 990  "# OpenVPN SSL via HAProxy (:990)"$'\n'
+    write_ovpn_client_if_missing /root/client-ws-ssl.ovpn   tcp 443  "# OpenVPN WebSocket SSL via Nginx/HAProxy (:443 path /ovpn)"$'\n'
+
+    if [[ $any_changed -eq 1 ]]; then
+        echo "[+] OpenVPN UDP & TCP dikonfigurasi ulang (status-version 2 + management socket)."
+    else
+        echo "[+] OpenVPN UDP & TCP sudah up-to-date."
     fi
 }
 
@@ -111,7 +222,7 @@ cmd_ssh_account() {
     if [[ -f "$state" ]]; then
         while read -r key prev; do [[ -n "$key" ]] && OLD["$key"]="$prev"; done < "$state"
     fi
-    while read -r name peer cur; do
+    while read -r name peer cur _pid; do
         [[ -n "$name" && -n "${VALID[$name]:-}" && "$cur" =~ ^[0-9]+$ ]] || continue
         key="${name}|${peer}"
         delta=$((cur - ${OLD[$key]:-0}))
@@ -131,7 +242,7 @@ sync_vpn_block() {
     iptables -N TUNNEL_VPNBLOCK 2>/dev/null || true
     iptables -C FORWARD -j TUNNEL_VPNBLOCK 2>/dev/null || iptables -I FORWARD 1 -j TUNNEL_VPNBLOCK
     iptables -F TUNNEL_VPNBLOCK
-    [[ -f "$OVPN_STATUS" ]] || return 0
+    [[ -f "$OVPN_STATUS" || -f "$OVPN_TCP_STATUS" ]] || return 0
     declare -A FULL=()
     local user _p exp lip qgb st _lu
     while IFS='|' read -r user _p exp lip qgb st _lu; do
@@ -139,12 +250,15 @@ sync_vpn_block() {
         quota_is_full "$(get_bytes "ssh_${user}")" "${qgb:-0}" && FULL["$user"]=1
     done < "$DB_PATH"
     [[ ${#FULL[@]} -eq 0 ]] && return 0
-    local tag cn real virt rest
-    while IFS=, read -r tag cn real virt rest; do
-        [[ "$tag" == "CLIENT_LIST" && -n "${FULL[$cn]:-}" && -n "$virt" ]] || continue
-        iptables -A TUNNEL_VPNBLOCK -s "$virt" -j DROP
-        iptables -A TUNNEL_VPNBLOCK -d "$virt" -j DROP
-    done < "$OVPN_STATUS"
+    local sf tag cn real virt rest
+    for sf in "$OVPN_STATUS" "$OVPN_TCP_STATUS"; do
+        [[ -f "$sf" ]] || continue
+        while IFS=, read -r tag cn real virt rest; do
+            [[ "$tag" == "CLIENT_LIST" && -n "${FULL[$cn]:-}" && -n "$virt" ]] || continue
+            iptables -A TUNNEL_VPNBLOCK -s "$virt" -j DROP
+            iptables -A TUNNEL_VPNBLOCK -d "$virt" -j DROP
+        done < "$sf"
+    done
 }
 
 # Hitung kuota (cmd_ssh_account) & blokir internet akun yang kuotanya habis (TUNNEL_BLOCK).
@@ -174,13 +288,13 @@ cmd_sync_iptables() {
 }
 
 # ---------------------------------------------------------------- LOGIN COUNT
-# "user peer bytes" per socket sesi SSH (user dibaca dari UID proses / judul proses sshd/sshd-session)
+# "user peer bytes pid" per socket sesi SSH (user dibaca dari UID proses / judul proses sshd/sshd-session)
 ss_scan() {
     command -v ss >/dev/null 2>&1 || return 0
-    local peer users cur pids pid line puser pargs cand name
+    local peer users cur pids pid line puser pargs cand name mpid
     while read -r peer users cur; do
         [[ -n "$peer" && -n "$users" ]] || continue
-        name=""
+        name=""; mpid=0
         pids=$(grep -o 'pid=[0-9]*' <<< "$users" 2>/dev/null | cut -d= -f2 || true)
         for pid in $pids; do
             line=$(ps -o user=,args= -p "$pid" 2>/dev/null || true)
@@ -188,16 +302,16 @@ ss_scan() {
             read -r puser pargs <<< "$line"
             case "${puser:-}" in
                 ""|root|sshd|_sshd|nobody) ;;
-                *) name="$puser"; break ;;
+                *) name="$puser"; mpid="$pid"; break ;;
             esac
             cand=$(sed -nE 's/^sshd(-session)?: ([^@[:space:]]+)([@[:space:]]|$).*/\2/p' <<< "${pargs:-}" || true)
             case "$cand" in
                 ""|unknown|\[*|/*) ;;
-                *) name="$cand"; break ;;
+                *) name="$cand"; mpid="$pid"; break ;;
             esac
         done
         if [[ -n "$name" ]]; then
-            echo "$name $peer ${cur:-0}"
+            echo "$name $peer ${cur:-0} ${mpid:-0}"
         fi
     done < <(ss -Htinp state established $SSH_PORT_FILTER 2>/dev/null | awk '
         /^[ \t]/ {
@@ -215,10 +329,53 @@ ss_scan() {
     return 0
 }
 
+# Putus sesi SSH milik akun DB yang idle tanpa transfer byte selama >= IDLE_KICK_MINS menit.
+# Tidak pernah menyentuh sesi root/sistem; hanya memutus PID sesi yang idle.
+cmd_kick_idle() {
+    local idle_file="${USAGE_DIR}/ssh.idle"
+    if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -ne 1 ]]; then
+        rm -f "$idle_file"
+        return 0
+    fi
+    local max_idle="${1:-${IDLE_KICK_MINS:-5}}"
+    [[ "$max_idle" =~ ^[0-9]+$ && "$max_idle" -gt 0 ]] || return 0
+    command -v ss >/dev/null 2>&1 || return 0
+    declare -A VALID=() OLD_B=() OLD_M=() NEW_B=() NEW_M=()
+    local u key b m name peer cur pid mins powner
+    while IFS='|' read -r u _rest; do [[ -n "$u" ]] && VALID["$u"]=1; done < "$DB_PATH"
+    if [[ -f "$idle_file" ]]; then
+        while read -r key b m; do
+            [[ -n "$key" && "$b" =~ ^[0-9]+$ && "$m" =~ ^[0-9]+$ ]] || continue
+            OLD_B["$key"]="$b"; OLD_M["$key"]="$m"
+        done < "$idle_file"
+    fi
+    while read -r name peer cur pid; do
+        [[ -n "$name" && -n "${VALID[$name]:-}" && "$cur" =~ ^[0-9]+$ ]] || continue
+        key="${name}|${peer}"
+        if [[ -n "${OLD_B[$key]:-}" && "$cur" -le "${OLD_B[$key]}" ]]; then
+            mins=$(( ${OLD_M[$key]:-0} + 1 ))
+        else
+            mins=0
+        fi
+        if [[ "$mins" -ge "$max_idle" && "${pid:-0}" =~ ^[0-9]+$ && "${pid:-0}" -gt 1 ]]; then
+            powner=$(ps -o user= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+            if [[ "$powner" == "$name" ]]; then
+                kill -TERM "$pid" 2>/dev/null || true
+                echo "SSH IDLE (${mins}m) kicked: ${name} (${peer})"
+                continue
+            fi
+        fi
+        NEW_B["$key"]="$cur"; NEW_M["$key"]="$mins"
+    done < <(ss_scan)
+    : > "${idle_file}.tmp"
+    for key in "${!NEW_B[@]}"; do echo "$key ${NEW_B[$key]} ${NEW_M[$key]}" >> "${idle_file}.tmp"; done
+    mv "${idle_file}.tmp" "$idle_file"
+}
+
 # "user key" per sesi SSH aktif. Peer loopback (ssh-ws / SSH-SSL) dihitung per koneksi.
 ssh_sessions() {
-    local name peer cur ip port key
-    while read -r name peer cur; do
+    local name peer cur _pid ip port key
+    while read -r name peer cur _pid; do
         ip="${peer%:*}"; port="${peer##*:}"; ip="${ip#[}"; ip="${ip%]}"
         case "$ip" in 127.*|::1|::ffff:127.*) key="ws-${port}" ;; *) key="${ip#::ffff:}" ;; esac
         echo "$name $key"
@@ -226,8 +383,12 @@ ssh_sessions() {
 }
 
 ovpn_sessions() {
-    [[ -f "$OVPN_STATUS" ]] || return 0
-    awk -F, '$1=="CLIENT_LIST"{ split($3,a,":"); print $2, "ovpn-" a[1] }' "$OVPN_STATUS" | sort -u
+    local pair mode sf
+    for pair in "ovpn-udp:${OVPN_STATUS}" "ovpn-tcp:${OVPN_TCP_STATUS}"; do
+        mode="${pair%%:*}"; sf="${pair#*:}"
+        [[ -f "$sf" ]] || continue
+        awk -F, -v m="$mode" '$1=="CLIENT_LIST"{ split($3,a,":"); print $2, m "-" a[1] }' "$sf"
+    done | sort -u
 }
 
 # "user jumlah"
@@ -241,34 +402,64 @@ cmd_login_counts() {
 # ---------------------------------------------------------------- TAMPILAN
 print_detail() {
     local user="$1" pass="$2" dur="$3" exp_str="$4" lip="$5" qgb="$6" st="$7" lu="${8:-0}"
-    local ip domain lip_lbl q_lbl used st_lbl="$st"
+    local ip domain lip_lbl q_lbl used st_lbl="$st" bug="${BUG_HOST:-Masukan_Bug}" sname="${SCRIPT_NAME:-$CLIENT_NAME}"
+    local dbl="════════════════════════════════════════════════"
+    local sgl="────────────────────────────────────────────────"
+    local hdr="[ SSH OPENVPN ]" ftr="SCRIPT BY ${sname}" hpad fpad acc_file="/var/www/html/ssh-${user}.txt"
     ip=$(get_ip); domain=$(get_host)
     used=$(fmt_used "$(get_bytes "ssh_${user}")")
-    lip_lbl=$([[ "$lip" -eq 0 ]] && echo "Unlimited" || echo "${lip} IP")
+    lip_lbl=$([[ "$lip" -eq 0 ]] && echo "Unlimited" || echo "${lip}")
     q_lbl=$([[ "$qgb" -eq 0 ]] && echo "${used} / Unlimited" || echo "${used} / ${qgb}GB")
     if [[ "$st" == "LOCKED_IP" && "$lu" -gt 0 ]]; then
-        st_lbl="LOCKED_IP (buka ${lu:+dalam $(fmt_remaining $((lu - $(date +%s))))})"
+        st_lbl="LOCKED_IP (buka dalam $(fmt_remaining $((lu - $(date +%s)))))"
     fi
-    echo "=========================================================="
-    echo "     DETAIL AKUN SSH / WS / SSL / OPENVPN"
-    echo "=========================================================="
-    echo "  Host/IP      : ${ip}"
-    echo "  Domain       : ${domain}"
-    echo "  Username     : ${user}"
-    echo "  Password     : ${pass}"
-    echo "  Status       : ${st_lbl}"
-    echo "  Limit IP     : ${lip_lbl}"
-    echo "  Limit Kuota  : ${q_lbl}"
-    echo "  Durasi       : ${dur}"
-    echo "  Expired      : ${exp_str}"
-    echo "----------------------------------------------------------"
-    echo "  Port OpenSSH : 22 | 109 | 143 | 442"
-    echo "  SSH SSL      : ${domain}:443 (Direct SSL/TLS)"
-    echo "  SSH-WS HTTP  : ws://${domain}:80/ssh-ws (atau /)"
-    echo "  SSH-WS SSL   : wss://${domain}:443/ssh-ws (atau /)"
-    echo "  OpenVPN UDP  : ${domain}:1194 (/root/client-udp-1194.ovpn)"
-    echo "  BadVPN UDP   : 7100 | 7200 | 7300"
-    echo "=========================================================="
+    hpad=$(( (48 - ${#hdr}) / 2 )); (( hpad < 0 )) && hpad=0
+    fpad=$(( (48 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
+
+    local out
+    out=$(
+        echo " ${dbl}"
+        printf " %*s%s\n" "$hpad" "" "$hdr"
+        echo " ${dbl}"
+        echo " Remark   : ${user}"
+        echo " Password : ${pass}"
+        echo " Limit IP : ${lip_lbl}"
+        echo " Quota    : ${q_lbl}"
+        echo " Status   : ${st_lbl}"
+        echo " Domain   : ${domain}"
+        echo " Host IP  : ${ip}"
+        echo " Port WS  : 80,2082"
+        echo " Port Tls : 443"
+        echo " OpenSSH  : 22,109,143,442"
+        echo " SSH UDP  : 36712 (UDP Custom)"
+        echo " OHP SSH  : 8181 | OHP OVPN : 8383"
+        echo " BadVPN   : 7100,7200,7300"
+        echo " Ovpn UDP : 1194 | TCP : 1194"
+        echo " Ovpn SSL : 990  | WS-SSL : 443 (/ovpn)"
+        echo " ${sgl}"
+        echo " Port 80     : ${domain}:80@${user}:${pass}"
+        echo " Port 443    : ${domain}:443@${user}:${pass}"
+        echo " Ovpn UDP    : /root/client-udp-1194.ovpn"
+        echo " Ovpn TCP    : /root/client-tcp-1194.ovpn"
+        echo " Ovpn SSL    : /root/client-ssl-990.ovpn"
+        echo " Ovpn WS-SSL : /root/client-ws-ssl.ovpn"
+        echo " ${sgl}"
+        echo " Payload WS    : GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
+        echo " ${sgl}"
+        echo " Payload Tls   : GET wss://${domain}/ HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
+        echo " ${sgl}"
+        echo " Payload Hnced : HEAD / HTTP/1.1[crlf]Host: ${bug}[crlf][crlf]PATCH / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf][split]HTTP/ 1[crlf][crlf]"
+        echo " ${sgl}"
+        echo " Expiry in  : ${dur} (${exp_str})"
+        echo " ${sgl}"
+        echo " ${dbl}"
+        printf " %*s%s\n" "$fpad" "" "$ftr"
+        echo " ${dbl}"
+    )
+    printf '%s\n' "$out"
+    if [[ -d /var/www/html && -w /var/www/html ]]; then
+        printf '%s\n' "$out" > "$acc_file" 2>/dev/null || true
+    fi
 }
 
 cmd_check_users() {
@@ -476,7 +667,7 @@ cmd_debug() {
     echo "== ss_scan (user peer bytes)"; ss_scan | head
     echo "== sesi terdeteksi (user key)"; ssh_sessions | head
     echo "== login-counts"; cmd_login_counts
-    echo "== openvpn status"; grep -c '^CLIENT_LIST' "$OVPN_STATUS" 2>&1 || true; grep -m1 -n 'status-version' /etc/openvpn/server.conf 2>&1 || true
+    echo "== openvpn status (udp/tcp)"; grep -c '^CLIENT_LIST' "$OVPN_STATUS" 2>&1 || true; grep -c '^CLIENT_LIST' "$OVPN_TCP_STATUS" 2>&1 || true; grep -m1 -n 'status-version' /etc/openvpn/server.conf /etc/openvpn/tcp.conf 2>&1 || true
     echo "== usage files"; ls -l "$USAGE_DIR" 2>&1 | head -8
 }
 
@@ -498,6 +689,7 @@ case "${1:-}" in
     expired)    cmd_expired "${2:-}" ;;
     details)    [[ $# -ne 2 ]] && { echo "Usage: ssh-mgr details <user>"; exit 1; }; cmd_details "$2" ;;
     kick)       cmd_kick "$2" ;;
+    kick-idle)  cmd_kick_idle "${2:-}" ;;
     login-counts) cmd_login_counts ;;
     ovpn-account) cmd_ovpn_account ;;
     ensure-openvpn) cmd_ensure_openvpn ;;

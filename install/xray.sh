@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo -e "${YELLOW}[5/5] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
+echo -e "${YELLOW}[7/7] Setup Xray-Core, Managers, Limit Guard & Menu...${NC}"
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install > /dev/null 2>&1
 
 mkdir -p /var/log/xray
@@ -22,7 +22,7 @@ cat <<EOF > /usr/local/etc/xray/config.json
   "stats": {},
   "api": { "tag": "api", "services": ["StatsService", "HandlerService"] },
   "policy": {
-    "levels": { "0": { "statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true } },
+    "levels": { "0": { "handshake": 4, "connIdle": 3600, "uplinkOnly": 2, "downlinkOnly": 5, "statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true } },
     "system": { "statsInboundUplink": true, "statsInboundDownlink": true }
   },
   "routing": { "rules": [{ "type": "field", "inboundTag": ["api"], "outboundTag": "api" }] },
@@ -39,7 +39,9 @@ cat <<EOF > /usr/local/etc/xray/config.json
     { "port": 10096, "listen": "127.0.0.1", "protocol": "vless", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "level": 0, "email": "vless_default" }], "decryption": "none" }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vless-xhttp", "mode": "auto" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vless-xhttp" },
     { "port": 10097, "listen": "127.0.0.1", "protocol": "vmess", "settings": { "clients": [{ "id": "$DEFAULT_UUID", "alterId": 0, "level": 0, "email": "vmess_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/vmess-xhttp", "mode": "auto" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "vmess-xhttp" },
     { "port": 10098, "listen": "127.0.0.1", "protocol": "trojan", "settings": { "clients": [{ "password": "$DEFAULT_UUID", "level": 0, "email": "trojan_default" }] }, "streamSettings": { "network": "xhttp", "xhttpSettings": { "path": "/trojan-xhttp", "mode": "auto" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "trojan-xhttp" },
-    { "port": 8388, "listen": "0.0.0.0", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305" }], "network": "tcp,udp" }, "tag": "shadowsocks" },
+    { "port": 8388, "listen": "0.0.0.0", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305", "level": 0, "email": "ss_default" }], "network": "tcp,udp" }, "tag": "shadowsocks" },
+    { "port": 10099, "listen": "127.0.0.1", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305", "level": 0, "email": "ss_default" }], "network": "tcp,udp" }, "streamSettings": { "network": "ws", "wsSettings": { "path": "/ss-ws" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "ss-ws" },
+    { "port": 10100, "listen": "127.0.0.1", "protocol": "shadowsocks", "settings": { "clients": [{ "password": "$SS_PASS", "method": "chacha20-ietf-poly1305", "level": 0, "email": "ss_default" }], "network": "tcp,udp" }, "streamSettings": { "network": "grpc", "grpcSettings": { "serviceName": "ss-grpc" }, "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] } }, "tag": "ss-grpc" },
     { "listen": "127.0.0.1", "port": 10085, "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1" }, "tag": "api" }
   ],
   "outbounds": [{ "protocol": "freedom", "tag": "direct" }, { "protocol": "blackhole", "tag": "blocked" }]
@@ -60,12 +62,22 @@ if [[ ! -f /etc/tunnel/config.conf ]]; then
     ISP_VAL=$(curl -s4 --max-time 4 https://ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //' || true)
     cat <<CONFEOF > /etc/tunnel/config.conf
 CLIENT_NAME="wibukarbit"
+SCRIPT_NAME="wibukarbit"
 THEME="blue"
+BUG_HOST="Masukan_Bug"
+WS_RESPONSE="Switching Protocols"
+WS_RESPONSE_COLOR=""
+BACKEND_URL=""
 LIMIT_IP_ENABLED=1
 LIMIT_QUOTA_ENABLED=1
 AUTO_KILL_LOCK=1
 LOCK_HOURS=3
 EXPIRED_PURGE_DAYS=5
+IDLE_DISCONNECT_ENABLED=0
+IDLE_KICK_MINS=5
+AUTO_CLEAN_LOGS=1
+AUTO_CLEAN_HOURS=6
+LOW_RAM_MODE=0
 ISP_CACHE="${ISP_VAL}"
 CONFEOF
 fi
@@ -77,8 +89,9 @@ cp "${REPO_DIR}/menu/tunnel-lib" /usr/local/lib/tunnel-lib
 cp "${REPO_DIR}/menu/ssh-mgr" /usr/local/bin/ssh-mgr
 cp "${REPO_DIR}/menu/xray-mgr" /usr/local/bin/xray-mgr
 cp "${REPO_DIR}/menu/limit-guard" /usr/local/bin/limit-guard
+cp "${REPO_DIR}/menu/tunnel-clean" /usr/local/bin/tunnel-clean
 cp "${REPO_DIR}/menu/menu" /usr/bin/menu
-chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/bin/menu
+chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/bin/menu
 
 /usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
 /usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true
@@ -89,4 +102,10 @@ SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root flock -n /run/tunnel-guard.lock /usr/local/bin/limit-guard >/dev/null 2>&1
 @reboot root /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1
+CRON
+
+cat <<'CRON' > /etc/cron.d/tunnel-auto-clean
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 */6 * * * root /usr/local/bin/tunnel-clean >/dev/null 2>&1
 CRON

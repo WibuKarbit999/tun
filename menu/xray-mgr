@@ -19,7 +19,7 @@ touch "$DB_PATH"
 valid_proto() { case "$1" in vmess|vless|trojan|shadowsocks) return 0 ;; *) echo "Protokol tidak valid: $1 (vmess|vless|trojan|shadowsocks)" >&2; exit 1 ;; esac; }
 
 tags_json() {
-    if [[ "$1" == "shadowsocks" ]]; then echo '["shadowsocks"]'
+    if [[ "$1" == "shadowsocks" ]]; then echo '["shadowsocks","ss-ws","ss-grpc"]'
     else jq -cn --arg p "$1" '[($p+"-ws"), ($p+"-grpc"), ($p+"-hu"), ($p+"-xhttp")]'; fi
 }
 
@@ -88,13 +88,48 @@ cmd_ensure_config() {
     chmod 644 "$XRAY_ACCESS_LOG" 2>/dev/null || true
     chown "$ug" "$log_dir" "$XRAY_ACCESS_LOG" 2>/dev/null || true
 
-    local tmp; tmp=$(mktemp)
-    jq --arg al "$XRAY_ACCESS_LOG" '
+    local tmp ss_def idle_secs=3600
+    if [[ "${IDLE_DISCONNECT_ENABLED:-0}" -eq 1 ]]; then
+        idle_secs=$(( ${IDLE_KICK_MINS:-5} * 60 ))
+        (( idle_secs < 60 )) && idle_secs=60
+    fi
+    tmp=$(mktemp)
+    ss_def=$(tr -d '-' < /proc/sys/kernel/random/uuid | head -c 16)
+    jq --arg al "$XRAY_ACCESS_LOG" --argjson ci "$idle_secs" --arg ss_def "$ss_def" --arg ss_m "$SS_METHOD" '
         .log = ((.log // {})
             | if ((.access // "") == "" or .access == "none") then .access = $al else . end
             | if ((.loglevel // "") == "" or .loglevel == "none") then .loglevel = "warning" else . end)
         | .stats = (.stats // {})
-        | .policy = ((.policy // {}) | .levels = ((.levels // {}) | .["0"] = ((.["0"] // {}) + {"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true})))
+        | .policy = ((.policy // {}) | .levels = ((.levels // {}) | .["0"] = ((.["0"] // {}) + {"handshake":4,"connIdle":$ci,"uplinkOnly":2,"downlinkOnly":5,"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true})))
+        | ((.inbounds // []) | map(select(.tag == "shadowsocks")) | .[0].settings.clients // []) as $ss_raw
+        | (if ($ss_raw | length) > 0 then $ss_raw else [{"password": $ss_def, "method": $ss_m, "level": 0, "email": "ss_default"}] end) as $ss_clients
+        | .inbounds = (
+            (.inbounds // [])
+            + (if any((.inbounds // [])[]; .tag == "ss-ws") then [] else [{
+                "port": 10099,
+                "listen": "127.0.0.1",
+                "protocol": "shadowsocks",
+                "settings": { "clients": $ss_clients, "network": "tcp,udp" },
+                "streamSettings": {
+                    "network": "ws",
+                    "wsSettings": { "path": "/ss-ws" },
+                    "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] }
+                },
+                "tag": "ss-ws"
+              }] end)
+            + (if any((.inbounds // [])[]; .tag == "ss-grpc") then [] else [{
+                "port": 10100,
+                "listen": "127.0.0.1",
+                "protocol": "shadowsocks",
+                "settings": { "clients": $ss_clients, "network": "tcp,udp" },
+                "streamSettings": {
+                    "network": "grpc",
+                    "grpcSettings": { "serviceName": "ss-grpc" },
+                    "sockopt": { "trustedXForwardedFor": ["X-Real-IP", "X-Forwarded-For"] }
+                },
+                "tag": "ss-grpc"
+              }] end)
+          )
         | .inbounds = ((.inbounds // []) | map(
             if (.listen == "127.0.0.1" and ((.streamSettings.network // "") as $n | ["ws","grpc","httpupgrade","xhttp"] | index($n))) then
                 .streamSettings.sockopt = ((.streamSettings.sockopt // {}) | .trustedXForwardedFor = ["X-Real-IP", "X-Forwarded-For"])
@@ -219,31 +254,44 @@ build_links() {
 
 print_ss_block() {
     local user="$1" pass="$2" host="$3" lip_lbl="$4" q_lbl="$5" dur="$6" exp_str="$7" st="$8"
-    local b64; b64=$(printf '%s' "${SS_METHOD}:${pass}" | base64 -w 0)
-    echo "=========================================================="
+    local b64 sname="${SCRIPT_NAME:-$CLIENT_NAME}" ftr fpad
+    b64=$(printf '%s' "${SS_METHOD}:${pass}" | base64 -w 0)
+    ftr="SCRIPT BY ${sname}"
+    fpad=$(( (58 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
+    echo "══════════════════════════════════════════════════════════"
     echo "  DETAIL AKUN XRAY (SHADOWSOCKS)"
-    echo "=========================================================="
+    echo "══════════════════════════════════════════════════════════"
     echo "  Username    : ${user}  [${st}]"
     echo "  Host/Domain : ${host}"
-    echo "  Port        : 8388 (TCP/UDP)"
+    echo "  Port Non-WS : 8388 (TCP/UDP)"
+    echo "  Path WS     : /ss-ws (80/443)"
+    echo "  Service gRPC: ss-grpc (443)"
     echo "  Method      : ${SS_METHOD}"
     echo "  Password    : ${pass}"
     echo "  Limit IP    : ${lip_lbl} | Kuota: ${q_lbl}"
     echo "  Durasi      : ${dur} | Exp: ${exp_str}"
-    echo "----------------------------------------------------------"
-    printf "  [Shadowsocks 8388]\n  ss://%s@%s:8388#%s-Shadowsocks\n" "$b64" "$host" "$user"
-    echo "=========================================================="
+    echo "──────────────────────────────────────────────────────────"
+    printf "  [Shadowsocks WS TLS 443]\n  ss://%s@%s:443?plugin=v2ray-plugin%%3Btls%%3Bmux%%3D0%%3Bmode%%3Dwebsocket%%3Bpath%%3D%%2Fss-ws%%3Bhost%%3D%s#%s-SS-WS-TLS\n" "$b64" "$host" "$host" "$user"
+    printf "  [Shadowsocks WS Non-TLS 80]\n  ss://%s@%s:80?plugin=v2ray-plugin%%3Bmux%%3D0%%3Bmode%%3Dwebsocket%%3Bpath%%3D%%2Fss-ws%%3Bhost%%3D%s#%s-SS-WS-HTTP\n" "$b64" "$host" "$host" "$user"
+    printf "  [Shadowsocks gRPC TLS 443]\n  ss://%s@%s:443?plugin=xray-plugin%%3Btls%%3Bmux%%3D0%%3Bmode%%3Dgrpc%%3BserviceName%%3Dss-grpc%%3Bhost%%3D%s#%s-SS-gRPC\n" "$b64" "$host" "$host" "$user"
+    printf "  [Shadowsocks Non-WS 8388]\n  ss://%s@%s:8388#%s-Shadowsocks\n" "$b64" "$host" "$user"
+    echo "══════════════════════════════════════════════════════════"
+    printf "%*s%s\n" "$fpad" "" "$ftr"
+    echo "══════════════════════════════════════════════════════════"
 }
 
 print_account_block() {
     local proto="$1" user="$2" uid="$3" host="$4" lip_lbl="$5" q_lbl="$6" dur_label="$7" exp_str="$8" st="$9"
+    local sname="${SCRIPT_NAME:-$CLIENT_NAME}" ftr fpad
     if [[ "$proto" == "shadowsocks" ]]; then
         print_ss_block "$user" "$uid" "$host" "$lip_lbl" "$q_lbl" "$dur_label" "$exp_str" "$st"; return
     fi
+    ftr="SCRIPT BY ${sname}"
+    fpad=$(( (58 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
     build_links "$proto" "$user" "$uid" "$host"
-    echo "=========================================================="
+    echo "══════════════════════════════════════════════════════════"
     echo "  DETAIL AKUN XRAY (${proto^^})"
-    echo "=========================================================="
+    echo "══════════════════════════════════════════════════════════"
     echo "  Username    : ${user}  [${st}]"
     echo "  Host/Domain : ${host}"
     echo "  UUID / Pass : ${uid}"
@@ -253,7 +301,7 @@ print_account_block() {
     echo "  Path XHTTP  : /${proto}-xhttp (80/443)"
     echo "  Limit IP    : ${lip_lbl} | Kuota: ${q_lbl}"
     echo "  Durasi      : ${dur_label} | Exp: ${exp_str}"
-    echo "----------------------------------------------------------"
+    echo "──────────────────────────────────────────────────────────"
     printf "  [WS TLS 443]\n  %s\n" "$LINK_WS_TLS"
     printf "  [WS HTTP 80]\n  %s\n" "$LINK_WS_HTTP"
     printf "  [gRPC TLS 443]\n  %s\n" "$LINK_GRPC"
@@ -261,7 +309,9 @@ print_account_block() {
     printf "  [HTTPUpgrade HTTP 80]\n  %s\n" "$LINK_HU_HTTP"
     printf "  [XHTTP TLS 443]\n  %s\n" "$LINK_XHTTP_TLS"
     printf "  [XHTTP HTTP 80]\n  %s\n" "$LINK_XHTTP_HTTP"
-    echo "=========================================================="
+    echo "══════════════════════════════════════════════════════════"
+    printf "%*s%s\n" "$fpad" "" "$ftr"
+    echo "══════════════════════════════════════════════════════════"
 }
 
 # ------------------------------------------------------------ USAGE & LOGIN
