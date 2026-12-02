@@ -47,7 +47,8 @@ resolve_ws_color_hex() {
 }
 
 if [[ -r /etc/tunnel/config.conf ]]; then
-    while IFS='=' read -r k v; do
+    while IFS='=' read -r k v || [[ -n "$k" ]]; do
+        k="${k%$'\r'}"; v="${v%$'\r'}"
         v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
         v="$(unescape_conf_val "$v")"
         case "$k" in

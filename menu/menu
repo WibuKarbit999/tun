@@ -2129,46 +2129,88 @@ feature_pointing_domain() {
 
 feature_auto_reboot() {
     local cron_f="/etc/cron.d/tunnel-auto-reboot"
-    clear
-    print_dbl
-    print_center "[ AUTO-REBOOT SCHEDULE ]" "$TH"
-    print_dbl
-    if [[ -f "$cron_f" ]]; then
-        echo -e "  Status : ${GR}AKTIF${NC}"
-        echo -e "  Jadwal : ${TH}$(grep -E '^[0-9]' "$cron_f" | head -n1)${NC}"
-    else
-        echo -e "  Status : ${RD}NONAKTIF${NC}"
-    fi
-    print_sgl
-    echo "  [1] Aktifkan Auto-Reboot setiap hari jam 00:00"
-    echo "  [2] Aktifkan Auto-Reboot setiap hari jam 03:00"
-    echo "  [3] Atur jam custom (0-23)"
-    echo "  [4] Nonaktifkan Auto-Reboot"
-    echo "  [0] Kembali"
-    echo ""
-    read -rp "Pilih [0-4]: " AOPT
-    local hr=""
-    case "$AOPT" in
-        1) hr=0 ;;
-        2) hr=3 ;;
-        3)
-            read -rp "Masukkan jam reboot (0-23): " hr
-            [[ ! "$hr" =~ ^[0-9]+$ || "$hr" -gt 23 ]] && { echo -e "${RD}[-] Jam tidak valid.${NC}"; sleep 1; return; }
-            ;;
-        4)
-            rm -f "$cron_f"
-            echo -e "${GR}[+] Auto-Reboot dinonaktifkan.${NC}"
-            pause_enter; return
-            ;;
-        *) return ;;
-    esac
-    cat > "$cron_f" << EOF
+    local log_f="/var/log/tunnel-reboot.log"
+    while true; do
+        clear
+        print_dbl
+        print_center "[ AUTO-REBOOT SCHEDULE ]" "$TH"
+        print_dbl
+        echo -e "  Waktu Server : ${WH}$(date '+%Y-%m-%d %H:%M:%S %Z')${NC}"
+        if systemctl is-active --quiet cron 2>/dev/null || systemctl is-active --quiet crond 2>/dev/null; then
+            echo -e "  Service Cron : ${GR}AKTIF${NC}"
+        else
+            echo -e "  Service Cron : ${RD}MATI${NC} ${DIM}(akan dinyalakan otomatis saat set jadwal)${NC}"
+        fi
+        if [[ -f "$cron_f" ]]; then
+            local sched_hr
+            sched_hr=$(awk '/^[0-9]/{print $2; exit}' "$cron_f" 2>/dev/null || true)
+            echo -e "  Status       : ${GR}AKTIF${NC}"
+            if [[ "$sched_hr" =~ ^[0-9]+$ ]]; then
+                echo -e "  Jadwal       : ${TH}Setiap hari pukul $(printf '%02d:00' "$((10#$sched_hr))") ($(date '+%Z'))${NC}"
+            else
+                echo -e "  Jadwal       : ${TH}$(grep -E '^[0-9]' "$cron_f" | head -n1)${NC}"
+            fi
+        else
+            echo -e "  Status       : ${RD}NONAKTIF${NC}"
+        fi
+        if [[ -s "$log_f" ]]; then
+            echo -e "  Terakhir     : ${DIM}$(tail -n1 "$log_f")${NC}"
+        fi
+        print_sgl
+        echo "  [1] Aktifkan Auto-Reboot setiap hari jam 00:00"
+        echo "  [2] Aktifkan Auto-Reboot setiap hari jam 03:00"
+        echo "  [3] Atur jam custom (0-23)"
+        echo "  [4] Nonaktifkan Auto-Reboot"
+        echo "  [5] Set Timezone server ke WIB (Asia/Jakarta)"
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-5]: " AOPT
+        local hr=""
+        case "$AOPT" in
+            1) hr=0 ;;
+            2) hr=3 ;;
+            3)
+                read -rp "Masukkan jam reboot (0-23): " hr
+                if [[ ! "$hr" =~ ^[0-9]+$ ]]; then
+                    echo -e "${RD}[-] Jam tidak valid.${NC}"; sleep 1; continue
+                fi
+                hr=$((10#$hr))
+                if [[ "$hr" -gt 23 ]]; then
+                    echo -e "${RD}[-] Jam harus 0-23.${NC}"; sleep 1; continue
+                fi
+                ;;
+            4)
+                rm -f "$cron_f"
+                systemctl reload cron 2>/dev/null || systemctl restart cron 2>/dev/null || true
+                echo -e "${GR}[+] Auto-Reboot dinonaktifkan.${NC}"
+                pause_enter; continue
+                ;;
+            5)
+                if command -v timedatectl >/dev/null 2>&1; then
+                    timedatectl set-timezone Asia/Jakarta 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
+                else
+                    ln -sf /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
+                fi
+                systemctl restart cron 2>/dev/null || true
+                echo -e "${GR}[+] Timezone diubah ke WIB: $(date '+%Y-%m-%d %H:%M:%S %Z')${NC}"
+                pause_enter; continue
+                ;;
+            0|"") return ;;
+            *) echo -e "${RD}[-] Pilihan tidak valid.${NC}"; sleep 1; continue ;;
+        esac
+        cat > "$cron_f" << EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-0 ${hr} * * * root /sbin/reboot >/dev/null 2>&1
+0 ${hr} * * * root /bin/sh -c 'date "+\%F \%T [auto-reboot] triggered" >> ${log_f}; (command -v systemctl >/dev/null 2>&1 && systemctl reboot) || /sbin/reboot || /usr/sbin/reboot'
 EOF
-    echo -e "${GR}[+] Auto-Reboot dijadwalkan setiap hari pukul $(printf '%02d:00' "$hr").${NC}"
-    pause_enter
+        chown root:root "$cron_f" 2>/dev/null || true
+        chmod 644 "$cron_f"
+        systemctl enable --now cron >/dev/null 2>&1 || systemctl enable --now crond >/dev/null 2>&1 || true
+        systemctl reload cron 2>/dev/null || systemctl restart cron 2>/dev/null || true
+        echo -e "${GR}[+] Auto-Reboot dijadwalkan setiap hari pukul $(printf '%02d:00' "$hr") ($(date '+%Z')).${NC}"
+        echo -e "    ${DIM}Log pemicu: ${log_f}${NC}"
+        pause_enter
+    done
 }
 
 feature_change_banner() {
@@ -2239,18 +2281,23 @@ ws_format_response() {
 }
 
 ws_test_live_101() {
-    local r80 r443
+    local r2082 r80 r443
+    r2082=$(curl -sS -D - -o /dev/null --max-time 2 \
+        -H "Upgrade: websocket" -H "Connection: Upgrade" \
+        http://127.0.0.1:2082/ssh-ws 2>/dev/null | head -n1 | tr -d '\r' || true)
     r80=$(curl -sS -D - -o /dev/null --max-time 2 \
         -H "Upgrade: websocket" -H "Connection: Upgrade" \
         http://127.0.0.1:80/ssh-ws 2>/dev/null | head -n1 | tr -d '\r' || true)
     r443=$(curl -k --http1.1 -sS -D - -o /dev/null --max-time 2 \
         -H "Upgrade: websocket" -H "Connection: Upgrade" \
         https://127.0.0.1:443/ssh-ws 2>/dev/null | head -n1 | tr -d '\r' || true)
-    echo -e "  Port 80  (Nginx)   : ${GR}${r80:-<tidak ada respon>}${NC}"
+    echo -e "  Port 2082 (ssh-ws) : ${GR}${r2082:-<tidak ada respon>}${NC}"
+    echo -e "  Port 80   (Nginx)  : ${GR}${r80:-<tidak ada respon>}${NC}"
     echo -e "  Port 443 (HAProxy) : ${GR}${r443:-<tidak ada respon>}${NC}"
-    echo -e "  ${DIM}Catatan: jika client lewat Proxy Bug Cloudflare, edge Cloudflare${NC}"
-    echo -e "  ${DIM}menimpa status 101 menjadi 'Switching Protocols'. Gunakan jalur${NC}"
-    echo -e "  ${DIM}Direct/SNI ke IP/domain DNS-Only agar teks & warna custom tampil.${NC}"
+    echo -e "  ${DIM}Catatan:${NC}"
+    echo -e "  ${DIM}- Custom 101 berlaku untuk SSH-WS (/ & /ssh-ws) dan OpenVPN-WS (/ovpn).${NC}"
+    echo -e "  ${DIM}- Xray WS (/vless, /vmess, /trojan, /ss-ws) selalu mengirim 101 Switching Protocols.${NC}"
+    echo -e "  ${DIM}- Jika lewat Proxy Bug Cloudflare (meski domain DNS-Only), edge CF menimpa status 101.${NC}"
 }
 
 feature_change_respon() {
@@ -2292,8 +2339,9 @@ feature_change_respon() {
                 if [[ -n "$NRESP" ]]; then
                     WS_RESPONSE="$NRESP"
                     save_conf
-                    systemctl restart ssh-ws 2>/dev/null || true
-                    echo -e "${GR}[+] Respon SSH-WS diubah ke: HTTP/1.1 101 $(ws_format_response)${NC}"
+                    systemctl restart ssh-ws ovpn-ws 2>/dev/null || true
+                    echo -e "${GR}[+] Respon SSH-WS & OVPN-WS diubah ke: HTTP/1.1 101 $(ws_format_response)${NC}"
+                    ws_test_live_101
                 fi
                 pause_enter
                 ;;
@@ -2325,8 +2373,9 @@ feature_change_respon() {
                         WS_RESPONSE_COLOR="$norm"
                     fi
                     save_conf
-                    systemctl restart ssh-ws 2>/dev/null || true
+                    systemctl restart ssh-ws ovpn-ws 2>/dev/null || true
                     echo -e "${GR}[+] Warna respon diubah. Output: HTTP/1.1 101 $(ws_format_response)${NC}"
+                    ws_test_live_101
                 else
                     echo -e "${RD}[-] Warna tidak dikenali: '${NCOL}'. Gunakan alias (GREEN/BLUE/RED/...) atau hex (#RRGGBB).${NC}"
                 fi
@@ -2336,8 +2385,9 @@ feature_change_respon() {
                 WS_RESPONSE="Switching Protocols"
                 WS_RESPONSE_COLOR=""
                 save_conf
-                systemctl restart ssh-ws 2>/dev/null || true
-                echo -e "${GR}[+] Respon SSH-WS direset ke default (polos).${NC}"
+                systemctl restart ssh-ws ovpn-ws 2>/dev/null || true
+                echo -e "${GR}[+] Respon SSH-WS & OVPN-WS direset ke default (polos).${NC}"
+                ws_test_live_101
                 pause_enter
                 ;;
             4)
@@ -2417,71 +2467,83 @@ feature_fix_domain() {
     pause_enter
 }
 
-feature_bot_whatsapp() {
-    local wa_conf="/etc/tunnel/wa-bot.conf"
-    local WA_API_URL="" WA_TOKEN="" WA_TARGET="" WA_ENABLED=0
-    # shellcheck disable=SC1090
-    [[ -f "$wa_conf" ]] && source "$wa_conf"
+feature_renew_ssl() {
     clear
     print_dbl
-    print_center "[ INSTALL / CONFIG BOT WHATSAPP ]" "$TH"
+    print_center "[ RENEW CERT SSL (ACME.SH) ]" "$TH"
     print_dbl
-    echo -e "  Status  : $([[ "${WA_ENABLED:-0}" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
-    echo -e "  API URL : ${TH}${WA_API_URL:-belum diatur}${NC}"
-    echo -e "  Target  : ${TH}${WA_TARGET:-belum diatur}${NC}"
+    local dom cert_file="/etc/haproxy/fullchain.pem"
+    dom=$(get_domain)
+    echo -e "  Domain : ${TH}${dom:-belum diatur}${NC}"
+    if [[ -z "$dom" || "$dom" == "$MY_IP" ]]; then
+        echo -e "${YL}[!] Belum ada domain terpasang. Atur dulu lewat menu Change Domain.${NC}"
+        pause_enter
+        return
+    fi
+
+    [[ -f "$cert_file" ]] || cert_file="/etc/haproxy/hap.pem"
+    if [[ -f "$cert_file" ]] && command -v openssl >/dev/null 2>&1; then
+        local issuer expiry
+        issuer=$(openssl x509 -in "$cert_file" -noout -issuer 2>/dev/null | sed 's/^issuer=//')
+        expiry=$(openssl x509 -in "$cert_file" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+        echo -e "  Issuer : ${WH}${issuer:-tidak terbaca}${NC}"
+        echo -e "  Berlaku: ${GR}${expiry:-tidak terbaca}${NC}"
+    else
+        echo -e "  Status : ${YL}Sertifikat belum ditemukan di /etc/haproxy/${NC}"
+    fi
     print_sgl
-    echo "  [1] Atur Gateway URL, Token & Nomor Tujuan"
-    echo "  [2] Aktif/Nonaktifkan Bot WhatsApp"
-    echo "  [3] Kirim Pesan Test"
+
+    if [[ ! -x /root/.acme.sh/acme.sh ]]; then
+        echo -e "${RD}[-] acme.sh belum terinstall di /root/.acme.sh/acme.sh.${NC}"
+        pause_enter
+        return
+    fi
+
+    echo "  [1] Renew SSL (normal — cek & perbarui bila perlu)"
+    echo "  [2] Force Renew SSL (paksa terbitkan ulang sekarang)"
     echo "  [0] Kembali"
     echo ""
-    read -rp "Pilih [0-3]: " WOPT
-    case "$WOPT" in
-        1)
-            read -rp "API Gateway URL (mis. https://api.fonnte.com/send) : " NURL
-            read -rp "API Token                                          : " NTOK
-            read -rp "Nomor WA Tujuan (mis. 62812xxxx)                   : " NTGT
-            if [[ -n "$NURL" && -n "$NTGT" ]]; then
-                cat > "$wa_conf" << EOF
-WA_API_URL="${NURL}"
-WA_TOKEN="${NTOK}"
-WA_TARGET="${NTGT}"
-WA_ENABLED=1
-EOF
-                chmod 600 "$wa_conf"
-                echo -e "${GR}[+] Konfigurasi Bot WhatsApp tersimpan.${NC}"
-            else
-                echo -e "${RD}[-] URL dan nomor tujuan tidak boleh kosong.${NC}"
-            fi
-            pause_enter
-            ;;
-        2)
-            WA_ENABLED=$(( 1 - ${WA_ENABLED:-0} ))
-            cat > "$wa_conf" << EOF
-WA_API_URL="${WA_API_URL}"
-WA_TOKEN="${WA_TOKEN}"
-WA_TARGET="${WA_TARGET}"
-WA_ENABLED=${WA_ENABLED}
-EOF
-            chmod 600 "$wa_conf"
-            echo -e "${GR}[+] Status Bot WhatsApp diperbarui.${NC}"
-            sleep 1
-            ;;
-        3)
-            if [[ -n "$WA_API_URL" && -n "$WA_TARGET" ]]; then
-                if curl -fsS --max-time 8 -X POST "$WA_API_URL" \
-                    -H "Authorization: ${WA_TOKEN}" \
-                    -d "target=${WA_TARGET}" \
-                    --data-urlencode "message=Test dari ${SCRIPT_NAME} (${MY_IP})" >/dev/null 2>&1; then
-                    echo -e "${GR}[+] Pesan test WhatsApp terkirim!${NC}"
+    read -rp "Pilih [0-2]: " ROPT
+    case "$ROPT" in
+        1|2)
+            mkdir -p /var/www/html /etc/haproxy
+            ensure_acme_account "$dom"
+            local ok=0
+            if [[ "$ROPT" == "1" ]]; then
+                echo "[*] Menjalankan renew SSL untuk ${dom}..."
+                if /root/.acme.sh/acme.sh --renew -d "$dom" --server letsencrypt; then
+                    ok=1
+                elif /root/.acme.sh/acme.sh --list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$dom"; then
+                    echo -e "${YL}[!] Sertifikat belum jatuh tempo (gunakan opsi [2] Force Renew bila ingin memaksa).${NC}"
+                    pause_enter; return
                 else
-                    echo -e "${RD}[-] Gagal mengirim pesan (cek URL/Token/koneksi).${NC}"
+                    echo "[*] Domain belum terdaftar di acme.sh, menerbitkan sertifikat baru..."
+                    /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$dom" -w /var/www/html && ok=1 || true
                 fi
             else
-                echo -e "${YL}[!] Atur konfigurasi Bot WhatsApp dulu.${NC}"
+                echo "[*] Memaksa renew SSL untuk ${dom}..."
+                /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$dom" -w /var/www/html --force && ok=1 || true
+            fi
+
+            if [[ $ok -eq 1 ]]; then
+                if /root/.acme.sh/acme.sh --install-cert -d "$dom" \
+                    --fullchain-file /etc/haproxy/fullchain.pem \
+                    --key-file /etc/haproxy/privkey.pem \
+                    --reloadcmd "cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem && chmod 600 /etc/haproxy/hap.pem && (systemctl reload haproxy 2>/dev/null || systemctl restart haproxy)"; then
+                    systemctl reload nginx 2>/dev/null || true
+                    local new_exp
+                    new_exp=$(openssl x509 -in /etc/haproxy/fullchain.pem -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+                    echo -e "${GR}[+] Sertifikat SSL berhasil diperbarui & dipasang ke HAProxy/Nginx!${NC}"
+                    [[ -n "$new_exp" ]] && echo -e "    Berlaku sampai: ${GR}${new_exp}${NC}"
+                else
+                    echo -e "${RD}[-] Gagal memasang sertifikat ke /etc/haproxy/.${NC}"
+                fi
+            else
+                echo -e "${RD}[-] Renew SSL gagal (pastikan port 80 terbuka & DNS mengarah ke ${MY_IP}).${NC}"
             fi
             pause_enter
             ;;
+        *) return ;;
     esac
 }
 
@@ -2849,34 +2911,33 @@ menu_features() {
         ui_box_top
         ui_row_center 19 "${TH}MENU MANAGER SYSTEM${NC}"
 
-        ui_section "SERVICE MANAGEMENT"
-        ui_menu_row "01" "Running Service"        "05" "SpeedTest (Ookla)"
-        ui_menu_row "02" "Restart Service"        "06" "Delete All Account Exp"
-        ui_menu_row "03" "Monitoring BW"
-        ui_menu_row "04" "Monitoring System"
+        ui_section "SERVICE & MONITORING"
+        ui_menu_row "01" "Running Service"          "02" "Restart Service"
+        ui_menu_row "03" "Monitoring BW"            "04" "Monitoring System"
+        ui_menu_row "05" "SpeedTest (Ookla)"        "06" "Info Service Port"
 
-        ui_section "ADMINISTRATION"
-        ui_menu_row "07" "Factory Reset"          "09" "Pointing Domain"
-        ui_menu_row "08" "Rebuild VPS"            "10" "Auto-Reboot"
+        ui_section "DOMAIN & SSL"
+        ui_menu_row "07" "Change Domain"            "08" "Pointing Domain"
+        ui_menu_row "09" "Fix Domain"               "10" "Renew Cert SSL"
 
-        ui_section "FIX & CONFIGURATION"
-        ui_menu_row "11" "Change Banner"          "14" "Fix HAProxy"
-        ui_menu_row "12" "Change Domain"          "15" "Fix Domain"
-        ui_menu_row "13" "Change Respon"          "16" "Install Bot WhatsApp"
+        ui_section "CONFIGURATION & TUNING"
+        ui_menu_row "11" "Change Banner"            "12" "Change Respon"
+        ui_menu_row "13" "Fix HAProxy"              "14" "Add/Change Backend Url"
+        ui_menu_row "15" "Idle Timeout (${idle_lbl})" "16" "Low-RAM Mode (${ram_lbl})"
 
-        ui_section "CLEANUP OPTIONS"
-        ui_menu_row "17" "Clear Cache"            "19" "Clear Cache File"
-        ui_menu_row "18" "Clear Logs"             "20" "Info Service Port"
+        ui_section "CLEANUP & MAINTENANCE"
+        ui_menu_row "17" "Clear Cache"              "18" "Clear Cache File"
+        ui_menu_row "19" "Clear Logs"               "20" "Delete All Account Exp"
 
-        ui_section "SYSTEM INFORMATION"
-        ui_menu_row "21" "Information System"     "22" "Add/Change Backend Url"
-        ui_menu_row "23" "Idle Timeout (${idle_lbl})" "24" "Low-RAM Mode (${ram_lbl})"
+        ui_section "SYSTEM & ADMINISTRATION"
+        ui_menu_row "21" "Information System"       "22" "Auto-Reboot"
+        ui_menu_row "23" "Factory Reset"            "24" "Rebuild VPS"
 
         ui_box_mid
-        ui_row_center 42 "${TH}[25]${NC} ${WH}Back to Main Menu${NC}            ${RD}[x]${NC} ${WH}Exit${NC}"
+        ui_row_center 41 "${TH}[0]${NC} ${WH}Back to Main Menu${NC}            ${RD}[x]${NC} ${WH}Exit${NC}"
         ui_box_bot
         echo ""
-        printf "  %b›%b %bSelect option [1-25, x]%b : " "$TH" "$NC" "$WH" "$NC"
+        printf "  %b›%b %bSelect option [1-24, 0, x]%b : " "$TH" "$NC" "$WH" "$NC"
         read -r FOPT
         case "$FOPT" in
             1|01) menu_status_detail ;;
@@ -2884,26 +2945,26 @@ menu_features() {
             3|03) feature_monitoring_bw ;;
             4|04) feature_monitoring_sys ;;
             5|05) feature_speedtest_ookla ;;
-            6|06) feature_delete_all_exp ;;
-            7|07) feature_factory_reset ;;
-            8|08) feature_rebuild_vps ;;
-            9|09) feature_pointing_domain ;;
-            10)   feature_auto_reboot ;;
+            6|06) feature_info_ports ;;
+            7|07) menu_domain ;;
+            8|08) feature_pointing_domain ;;
+            9|09) feature_fix_domain ;;
+            10)   feature_renew_ssl ;;
             11)   feature_change_banner ;;
-            12)   menu_domain ;;
-            13)   feature_change_respon ;;
-            14)   feature_fix_haproxy ;;
-            15)   feature_fix_domain ;;
-            16)   feature_bot_whatsapp ;;
+            12)   feature_change_respon ;;
+            13)   feature_fix_haproxy ;;
+            14)   feature_backend_url ;;
+            15)   feature_idle_disconnect ;;
+            16)   feature_low_ram_mode ;;
             17)   feature_clear_cache ;;
-            18)   feature_clear_logs ;;
-            19)   feature_clear_cache_file ;;
-            20)   feature_info_ports ;;
+            18)   feature_clear_cache_file ;;
+            19)   feature_clear_logs ;;
+            20)   feature_delete_all_exp ;;
             21)   feature_info_system ;;
-            22)   feature_backend_url ;;
-            23)   feature_idle_disconnect ;;
-            24)   feature_low_ram_mode ;;
-            25|0|00) return ;;
+            22)   feature_auto_reboot ;;
+            23)   feature_factory_reset ;;
+            24)   feature_rebuild_vps ;;
+            0|00) return ;;
             x|X)  exit 0 ;;
             *)    echo -e "  ${RD}Pilihan tidak valid.${NC}"; sleep 1 ;;
         esac

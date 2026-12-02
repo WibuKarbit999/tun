@@ -452,7 +452,6 @@ print_detail() {
         echo ""
         echo "  ▸ SERVER & PORTS"
         echo "  Host       : ${domain}"
-        echo "  IP         : ${ip}"
         echo "  OpenSSH    : 22, 109, 143, 442"
         echo "  WS / TLS   : 80, 443"
         echo "  OHP        : 8181 (SSH) • 8383 (OVPN)"
