@@ -7,6 +7,16 @@ set -euo pipefail
 [[ $EUID -ne 0 ]] && echo "Wajib root!" && exit 1
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Self-heal darurat bila /var/log/syslog membengkak (>200MB) dan memenuhi disk
+if [[ -f /var/log/syslog ]]; then
+    _sys_sz=$(stat -c %s /var/log/syslog 2>/dev/null || echo 0)
+    if [[ "$_sys_sz" =~ ^[0-9]+$ && "$_sys_sz" -gt 209715200 ]]; then
+        truncate -s 0 /var/log/syslog 2>/dev/null || true
+        systemctl restart rsyslog >/dev/null 2>&1 || true
+        echo "[+] /var/log/syslog (>200MB) dikosongkan untuk memulihkan ruang disk."
+    fi
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1 || true
 apt-get install -y jq socat cron util-linux procps iproute2 iptables ethtool >/dev/null 2>&1 || true
@@ -80,8 +90,36 @@ if [[ -f "$NGX_CFG" ]] && { ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q '
     fi
 fi
 
-# Tambahkan setting baru ke config lama (tanpa menimpa isinya)
+# Pulihkan config.conf jika terpotong 0 byte (misal akibat disk penuh sebelumnya)
 CONF=/etc/tunnel/config.conf
+if [[ ! -s "$CONF" ]]; then
+    _tmp_conf=$(mktemp /etc/tunnel/.config.conf.XXXXXX)
+    cat > "$_tmp_conf" << 'CONFEOF'
+CLIENT_NAME="wibukarbit"
+SCRIPT_NAME="wibukarbit"
+THEME="blue"
+BUG_HOST="Masukan_Bug"
+WS_RESPONSE="Switching Protocols"
+WS_RESPONSE_COLOR=""
+BACKEND_URL=""
+LIMIT_IP_ENABLED=1
+LIMIT_QUOTA_ENABLED=1
+AUTO_KILL_LOCK=1
+LOCK_HOURS=3
+EXPIRED_PURGE_DAYS=5
+IDLE_DISCONNECT_ENABLED=0
+IDLE_KICK_MINS=5
+AUTO_CLEAN_LOGS=1
+AUTO_CLEAN_HOURS=6
+LOW_RAM_MODE=0
+ISP_CACHE=""
+CONFEOF
+    chmod 644 "$_tmp_conf"
+    mv -f "$_tmp_conf" "$CONF"
+    echo "[+] /etc/tunnel/config.conf kosong/hilang dipulihkan ke default aman."
+fi
+
+# Tambahkan setting baru ke config lama (tanpa menimpa isinya)
 if [[ -f "$CONF" ]]; then
     CUR_CLIENT=$(awk -F= '/^CLIENT_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' "$CONF")
     CUR_CLIENT="${CUR_CLIENT:-wibukarbit}"
@@ -99,6 +137,32 @@ if [[ -f "$CONF" ]]; then
     grep -q '^LOW_RAM_MODE=' "$CONF" || echo 'LOW_RAM_MODE=0' >> "$CONF"
     echo "Auto Lock saat ini: $(grep '^AUTO_KILL_LOCK=' "$CONF" || echo 'AUTO_KILL_LOCK=0') (1 = lock akun saat lewat Limit IP)."
 fi
+
+# Hardening BadVPN (cegah EMFILE 1024 FD spam 21GB syslog) & journald guard
+for PORT in 7100 7200 7300; do
+    _bf="/etc/systemd/system/badvpn-${PORT}.service"
+    if [[ -f "$_bf" ]] && ! grep -q '^LimitNOFILE=' "$_bf"; then
+        sed -i '/^\[Service\]/a LimitNOFILE=65536\nLogRateLimitIntervalSec=30s\nLogRateLimitBurst=100' "$_bf"
+    fi
+done
+for _bp in $(pgrep -x badvpn-udpgw 2>/dev/null || true); do
+    prlimit --pid "$_bp" --nofile=65536:524288 >/dev/null 2>&1 || true
+done
+
+mkdir -p /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/90-tunnel-guard.conf << 'JEOF'
+[Journal]
+SystemMaxUse=100M
+RuntimeMaxUse=50M
+RateLimitIntervalSec=30s
+RateLimitBurst=1000
+JEOF
+[[ -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf && ! -s /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf ]] && rm -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf
+systemctl restart systemd-journald >/dev/null 2>&1 || true
+journalctl --vacuum-size=100M >/dev/null 2>&1 || true
+
+# Self-heal ssh-accounts.db bila terpotong 0 byte
+[[ ! -s /etc/tunnel/ssh-accounts.db ]] && /usr/local/bin/ssh-mgr rebuild-db || true
 
 /usr/local/bin/xray-mgr ensure-config      # access log + ss-ws + ss-grpc + outbound 'blocked'
 /usr/local/bin/ssh-mgr ensure-openvpn      # OpenVPN UDP & TCP + status-version 2 + management socket

@@ -86,3 +86,14 @@ if systemctl list-unit-files ssh.socket >/dev/null 2>&1; then
 fi
 
 sshd -t && (systemctl restart ssh 2>/dev/null || systemctl restart sshd)
+
+# Batasi ukuran & rate-limit systemd-journald agar spam log tidak pernah memenuhi disk / CPU 100%
+mkdir -p /etc/systemd/journald.conf.d
+cat <<'EOF' > /etc/systemd/journald.conf.d/90-tunnel-guard.conf
+[Journal]
+SystemMaxUse=100M
+RuntimeMaxUse=50M
+RateLimitIntervalSec=30s
+RateLimitBurst=1000
+EOF
+systemctl restart systemd-journald >/dev/null 2>&1 || true

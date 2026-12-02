@@ -19,11 +19,17 @@ Description=BadVPN UDP Gateway Port ${PORT}
 After=network.target
 
 [Service]
+LimitNOFILE=65536
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
 ExecStart=/usr/local/bin/badvpn-udpgw --listen-addr 127.0.0.1:${PORT} --max-clients 1000 --max-connections-for-client 100
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl enable --now "badvpn-${PORT}" > /dev/null 2>&1
+done
+systemctl daemon-reload
+for PORT in 7100 7200 7300; do
+    systemctl enable --now "badvpn-${PORT}" > /dev/null 2>&1
 done

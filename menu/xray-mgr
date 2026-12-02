@@ -46,15 +46,19 @@ ukey() { echo "xray_${1}_${2}"; }
 db_update() {
     local proto="$1" user="$2"; shift 2
     local tmp; tmp=$(mktemp)
-    awk -F'|' -v OFS='|' -v p="$proto" -v u="$user" -v sets="$*" '
+    if awk -F'|' -v OFS='|' -v p="$proto" -v u="$user" -v sets="$*" '
         BEGIN { n = split(sets, a, " ") }
         $1 == p && $2 == u {
             for (i = NF + 1; i <= 8; i++) $i = ""
             if ($5 == "") $5 = 0; if ($6 == "") $6 = 0; if ($7 == "") $7 = "ACTIVE"; if ($8 == "") $8 = 0
             for (i = 1; i <= n; i += 2) $(a[i]) = a[i+1]
         }
-        { print }' "$DB_PATH" > "$tmp"
-    cat "$tmp" > "$DB_PATH"; rm -f "$tmp"
+        { print }' "$DB_PATH" > "$tmp"; then
+        if [[ -s "$tmp" || ! -s "$DB_PATH" ]]; then
+            safe_write_file "$DB_PATH" "$tmp" 600 --allow-empty
+        fi
+    fi
+    rm -f "$tmp"
 }
 
 # ------------------------------------------------------------ CONFIG XRAY
@@ -137,8 +141,8 @@ cmd_ensure_config() {
         | .outbounds = (if any((.outbounds // [])[]; .tag == "blocked") then .outbounds
                         else ((.outbounds // []) + [{"protocol":"blackhole","tag":"blocked"}]) end)
     ' "$CONFIG_PATH" > "$tmp"
-    if ! cmp -s "$tmp" "$CONFIG_PATH"; then
-        mv "$tmp" "$CONFIG_PATH"; chmod 644 "$CONFIG_PATH"; restart_xray
+    if [[ -s "$tmp" ]] && jq empty "$tmp" >/dev/null 2>&1 && ! cmp -s "$tmp" "$CONFIG_PATH"; then
+        safe_write_json "$CONFIG_PATH" "$tmp" 644; rm -f "$tmp"; restart_xray
         echo "[+] Config xray diperbarui (access log + loglevel warning + real IP + outbound blocked)."
     else
         rm -f "$tmp"
@@ -166,7 +170,7 @@ sync_block_rule() {
         .routing.rules = ((.routing.rules // []) | map(select(.outboundTag != "blocked")))
         | if ($em | length) > 0 then .routing.rules += [{"type":"field","user":$em,"outboundTag":"blocked"}] else . end
     ' "$CONFIG_PATH" > "$tmp"
-    if ! cmp -s "$tmp" "$CONFIG_PATH"; then mv "$tmp" "$CONFIG_PATH"; chmod 644 "$CONFIG_PATH"; return 0; fi
+    if [[ -s "$tmp" ]] && jq empty "$tmp" >/dev/null 2>&1 && ! cmp -s "$tmp" "$CONFIG_PATH"; then safe_write_json "$CONFIG_PATH" "$tmp" 644; rm -f "$tmp"; return 0; fi
     rm -f "$tmp"; return 1
 }
 apply_block() { if sync_block_rule; then restart_xray; fi; }
@@ -188,7 +192,7 @@ add_to_config() {
             jq --argjson tags "$tags" --arg uid "$uid" --arg email "$email" --arg m "$SS_METHOD" '
                 .inbounds |= map(if (.tag as $t | $tags | index($t)) then .settings.clients = ([.settings.clients[] | select(.email != $email and .password != $uid)] + [{"password": $uid, "method": $m, "level": 0, "email": $email}]) else . end)' "$CONFIG_PATH" > "$tmp" ;;
     esac
-    mv "$tmp" "$CONFIG_PATH"; chmod 644 "$CONFIG_PATH"
+    safe_write_json "$CONFIG_PATH" "$tmp" 644; rm -f "$tmp"
 }
 
 remove_from_config() {
@@ -201,7 +205,7 @@ remove_from_config() {
                 .settings.clients |= map(select(
                     (($uid == "" or .[$key] != $uid) and ($user == "" or (.email != $email and .email != $user)))))
             else . end)' "$CONFIG_PATH" > "$tmp"
-    if ! cmp -s "$tmp" "$CONFIG_PATH"; then mv "$tmp" "$CONFIG_PATH"; chmod 644 "$CONFIG_PATH"; return 0; fi
+    if [[ -s "$tmp" ]] && jq empty "$tmp" >/dev/null 2>&1 && ! cmp -s "$tmp" "$CONFIG_PATH"; then safe_write_json "$CONFIG_PATH" "$tmp" 644; rm -f "$tmp"; return 0; fi
     rm -f "$tmp"; return 1
 }
 
@@ -378,7 +382,11 @@ trim_access_log() {
     [[ -f "$XRAY_ACCESS_LOG" ]] || return 0
     local sz; sz=$(stat -c %s "$XRAY_ACCESS_LOG" 2>/dev/null || echo 0)
     if [[ "$sz" -gt 20971520 ]]; then
-        local tmp; tmp=$(mktemp); tail -n 20000 "$XRAY_ACCESS_LOG" > "$tmp"; cat "$tmp" > "$XRAY_ACCESS_LOG"; rm -f "$tmp"
+        local tmp; tmp=$(mktemp)
+        if tail -n 20000 "$XRAY_ACCESS_LOG" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+            cat "$tmp" > "$XRAY_ACCESS_LOG" 2>/dev/null || true
+        fi
+        rm -f "$tmp"
     fi
 }
 
@@ -456,7 +464,10 @@ cmd_del() {
     uid=$(awk -F'|' -v p="$proto" -v u="$user" '$1==p && $2==u {print $3; exit}' "$DB_PATH")
     [[ -n "$uid" ]] && found=1
     tmp=$(mktemp)
-    awk -F'|' -v p="$proto" -v u="$user" '!($1==p && $2==u)' "$DB_PATH" > "$tmp"; cat "$tmp" > "$DB_PATH"; rm -f "$tmp"
+    if awk -F'|' -v p="$proto" -v u="$user" '!($1==p && $2==u)' "$DB_PATH" > "$tmp"; then
+        safe_write_file "$DB_PATH" "$tmp" 600 --allow-empty
+    fi
+    rm -f "$tmp"
     rm -f "${USAGE_DIR}/$(ukey "$proto" "$user").bytes"
     local changed=0
     if remove_from_config "$proto" "$uid" "$user"; then changed=1; fi
@@ -617,7 +628,7 @@ cmd_details() {
 
 cmd_cleanup() {
     [[ ! -s "$DB_PATH" ]] && return 0
-    local now purge_secs tmp_db changed=0 proto user uid exp lip qgb st lu
+    local now purge_secs tmp_db changed=0 write_ok=1 proto user uid exp lip qgb st lu
     now=$(date +%s); purge_secs=$((EXPIRED_PURGE_DAYS * 86400)); tmp_db=$(mktemp)
     while IFS='|' read -r proto user uid exp lip qgb st lu; do
         [[ -z "$proto" ]] && continue
@@ -632,13 +643,15 @@ cmd_cleanup() {
                     if remove_from_config "$proto" "$uid" "$user"; then changed=1; fi
                     echo "XRAY EXPIRED locked (auto-hapus ${EXPIRED_PURGE_DAYS} hari lagi): ${proto}_${user}"
                 fi
-                echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|EXPIRED|0" >> "$tmp_db"
+                echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|EXPIRED|0" >> "$tmp_db" || write_ok=0
             fi
         else
-            echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|${st}|${lu}" >> "$tmp_db"
+            echo "${proto}|${user}|${uid}|${exp}|${lip:-0}|${qgb:-0}|${st}|${lu}" >> "$tmp_db" || write_ok=0
         fi
     done < "$DB_PATH"
-    if [[ -f "$tmp_db" ]]; then cat "$tmp_db" > "$DB_PATH"; else : > "$DB_PATH"; fi
+    if [[ "$write_ok" -eq 1 && -f "$tmp_db" ]]; then
+        safe_write_file "$DB_PATH" "$tmp_db" 600 --allow-empty || true
+    fi
     rm -f "$tmp_db"
     [[ $changed -eq 1 ]] && restart_xray || true
 }

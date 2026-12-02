@@ -11,8 +11,10 @@ USAGE_DIR="/etc/tunnel/usage"
 
 mkdir -p /etc/tunnel "$USAGE_DIR"
 touch "$SSH_DB" "$XRAY_DB"
-if [[ ! -f "$CONF_FILE" ]]; then
-    cat > "$CONF_FILE" << 'EOF'
+if [[ ! -s "$CONF_FILE" ]]; then
+    _tmp_conf=$(mktemp "$(dirname "$CONF_FILE")/.conf.XXXXXX" 2>/dev/null || true)
+    if [[ -n "$_tmp_conf" ]]; then
+        cat > "$_tmp_conf" << 'EOF'
 CLIENT_NAME="wibukarbit"
 SCRIPT_NAME="wibukarbit"
 THEME="blue"
@@ -32,6 +34,13 @@ AUTO_CLEAN_HOURS=6
 LOW_RAM_MODE=0
 ISP_CACHE=""
 EOF
+        if [[ -s "$_tmp_conf" ]]; then
+            chmod 644 "$_tmp_conf" 2>/dev/null || true
+            mv -f "$_tmp_conf" "$CONF_FILE"
+        else
+            rm -f "$_tmp_conf"
+        fi
+    fi
 fi
 source "$CONF_FILE"
 CLIENT_NAME="${CLIENT_NAME:-wibukarbit}"
@@ -89,10 +98,11 @@ conf_escape() {
 }
 
 save_conf() {
-    local esc_resp esc_col
+    local esc_resp esc_col tmp_conf
     esc_resp="$(conf_escape "${WS_RESPONSE}")"
     esc_col="$(conf_escape "${WS_RESPONSE_COLOR:-}")"
-    cat > "$CONF_FILE" << EOF
+    tmp_conf=$(mktemp "$(dirname "$CONF_FILE")/.conf.XXXXXX" 2>/dev/null) || return 1
+    cat > "$tmp_conf" << EOF
 CLIENT_NAME="${CLIENT_NAME}"
 SCRIPT_NAME="${SCRIPT_NAME}"
 THEME="${THEME}"
@@ -112,6 +122,13 @@ AUTO_CLEAN_HOURS=${AUTO_CLEAN_HOURS}
 LOW_RAM_MODE=${LOW_RAM_MODE}
 ISP_CACHE="${ISP_CACHE}"
 EOF
+    if [[ -s "$tmp_conf" ]]; then
+        chmod 644 "$tmp_conf" 2>/dev/null || true
+        mv -f "$tmp_conf" "$CONF_FILE"
+    else
+        rm -f "$tmp_conf"
+        return 1
+    fi
 }
 
 UI_W=60
@@ -2726,12 +2743,23 @@ StartLimitIntervalSec=0
 Environment="GOGC=40"
 Environment="GOMEMLIMIT=128MiB"
 XDROP
-        cat > /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf << 'JDROP'
+        _jtmp=$(mktemp /etc/systemd/journald.conf.d/.lowmem.XXXXXX 2>/dev/null || true)
+        if [[ -n "$_jtmp" ]]; then
+            cat > "$_jtmp" << 'JDROP'
 [Journal]
 SystemMaxUse=50M
 RuntimeMaxUse=32M
 MaxRetentionSec=2day
+RateLimitIntervalSec=30s
+RateLimitBurst=1000
 JDROP
+            if [[ -s "$_jtmp" ]]; then
+                chmod 644 "$_jtmp" 2>/dev/null || true
+                mv -f "$_jtmp" /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf
+            else
+                rm -f "$_jtmp"
+            fi
+        fi
         if [[ -f /etc/haproxy/haproxy.cfg ]]; then
             sed -i -E 's|^([[:space:]]*maxconn[[:space:]]+)[0-9]+|\11024|' /etc/haproxy/haproxy.cfg
             grep -q 'tune.bufsize' /etc/haproxy/haproxy.cfg || sed -i '/maxconn 1024/a\    tune.bufsize 16384\n    tune.maxrewrite 1024' /etc/haproxy/haproxy.cfg

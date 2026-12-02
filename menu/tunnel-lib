@@ -98,3 +98,45 @@ render_users_table() {
     lib_center "SCRIPT BY ${SCRIPT_NAME}" "$TH"
     echo -e "${TH}${DBL}${NC}"
 }
+
+# safe_write_file <dst> <src_tmp> [mode] [--allow-empty]
+# Tulis atomik pada filesystem yang sama agar file DB/config tidak terpotong 0 byte saat disk penuh.
+safe_write_file() {
+    local dst="$1" src="$2" mode="${3:-}" allow_empty=0
+    if [[ "${4:-}" == "--allow-empty" ]]; then
+        allow_empty=1
+    elif [[ "$mode" == "--allow-empty" ]]; then
+        allow_empty=1
+        mode=""
+    fi
+    [[ -f "$src" ]] || return 1
+    if [[ "$allow_empty" -ne 1 && ! -s "$src" ]]; then
+        return 1
+    fi
+    local dir base stage
+    dir=$(dirname "$dst")
+    base=$(basename "$dst")
+    mkdir -p "$dir" || return 1
+    stage=$(mktemp "${dir}/.${base}.XXXXXX") || return 1
+    if ! cp -f "$src" "$stage" 2>/dev/null; then
+        rm -f "$stage"
+        return 1
+    fi
+    if [[ "$allow_empty" -ne 1 && ! -s "$stage" ]]; then
+        rm -f "$stage"
+        return 1
+    fi
+    if [[ -n "$mode" ]]; then
+        chmod "$mode" "$stage" 2>/dev/null || true
+    elif [[ -f "$dst" ]]; then
+        chmod --reference="$dst" "$stage" 2>/dev/null || true
+    fi
+    mv -f "$stage" "$dst"
+}
+
+safe_write_json() {
+    local dst="$1" src="$2" mode="${3:-644}"
+    [[ -s "$src" ]] || return 1
+    jq empty "$src" >/dev/null 2>&1 || return 1
+    safe_write_file "$dst" "$src" "$mode"
+}

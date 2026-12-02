@@ -22,7 +22,9 @@ if [[ -f "$XRAY_LOG" ]]; then
         : > "$XRAY_LOG"
     elif [[ "$lines" -gt 3000 ]]; then
         tmp=$(mktemp)
-        tail -n 2000 "$XRAY_LOG" > "$tmp" 2>/dev/null && cat "$tmp" > "$XRAY_LOG"
+        if tail -n 2000 "$XRAY_LOG" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+            cat "$tmp" > "$XRAY_LOG" 2>/dev/null || true
+        fi
         rm -f "$tmp"
     fi
 fi
@@ -34,7 +36,9 @@ if [[ -f "$LIMIT_LOG" ]]; then
         : > "$LIMIT_LOG"
     else
         tmp=$(mktemp)
-        tail -n 200 "$LIMIT_LOG" > "$tmp" 2>/dev/null && cat "$tmp" > "$LIMIT_LOG"
+        if tail -n 200 "$LIMIT_LOG" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+            cat "$tmp" > "$LIMIT_LOG" 2>/dev/null || true
+        fi
         rm -f "$tmp"
     fi
 fi
@@ -43,7 +47,18 @@ for lf in /var/log/xray/error.log /var/log/nginx/access.log /var/log/nginx/error
     [[ -f "$lf" ]] && : > "$lf"
 done
 
-journalctl --vacuum-time=2d >/dev/null 2>&1 || true
+# Cegah /var/log/syslog membengkak dan memicu loop rsyslog <-> journald saat disk penuh
+if [[ -f /var/log/syslog ]]; then
+    _sys_sz=$(stat -c %s /var/log/syslog 2>/dev/null || echo 0)
+    _sys_max=209715200
+    [[ "$FORCE" -eq 1 ]] && _sys_max=52428800
+    if [[ "$_sys_sz" =~ ^[0-9]+$ && "$_sys_sz" -gt "$_sys_max" ]]; then
+        truncate -s 0 /var/log/syslog 2>/dev/null || : > /var/log/syslog 2>/dev/null || true
+        systemctl restart rsyslog >/dev/null 2>&1 || true
+    fi
+fi
+
+journalctl --vacuum-time=2d --vacuum-size=100M >/dev/null 2>&1 || true
 rm -rf /tmp/tun-* 2>/dev/null || true
 if [[ "$FORCE" -eq 1 || "${LOW_RAM_MODE:-0}" -eq 1 ]]; then
     sync
