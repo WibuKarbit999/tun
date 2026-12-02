@@ -11,7 +11,7 @@ export GREEN='\033[0;32m' CYAN='\033[0;36m' YELLOW='\033[0;33m' RED='\033[0;31m'
 export DEBIAN_FRONTEND=noninteractive
 IS_TTY=0; [[ -t 1 ]] && IS_TTY=1
 INSTALL_LOG="/var/log/tunnel-update.log"; : > "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/tunnel-update.log"
-TOTAL_STEPS=7
+TOTAL_STEPS=1
 # shellcheck disable=SC1091
 source "$D/install/ui.sh"
 
@@ -38,27 +38,19 @@ step_prepare() {
 # STEP 4: Perbarui menu, manager & service
 # ---------------------------------------------------------------------
 step_files() {
+    local pair src dst n=0
     mkdir -p /usr/local/lib /usr/local/lib/tunnel-plus /etc/tunnel/usage /var/log/xray /var/www/backup
     chmod 711 /var/www/backup
-    cp "$D/menu/tunnel-lib"  /usr/local/lib/tunnel-lib
-    cp "$D/plus/udp-custom.sh" /usr/local/lib/tunnel-plus/udp-custom.sh
-    cp "$D/plus/slowdns.sh"    /usr/local/lib/tunnel-plus/slowdns.sh
-    cp "$D/menu/ssh-mgr"     /usr/local/bin/ssh-mgr
-    cp "$D/menu/xray-mgr"    /usr/local/bin/xray-mgr
-    cp "$D/menu/limit-guard"  /usr/local/bin/limit-guard
-    cp "$D/menu/tunnel-clean" /usr/local/bin/tunnel-clean
-    cp "$D/sshws/ssh-ws"              /usr/local/bin/ssh-ws
-    cp "$D/sshws/ovpn-ws"             /usr/local/bin/ovpn-ws
-    cp "$D/sshws/ohp-handler"         /usr/local/bin/ohp-handler
-    cp "$D/menu/menu"                 /usr/bin/menu
-    cp "$D/versi" /etc/tunnel/versi 2>/dev/null || true
+    for pair in "${FILE_MAP[@]}"; do
+        src="$D/${pair%%|*}"; dst="${pair##*|}"
+        if ! cmp -s "$src" "$dst"; then
+            cp "$src" "$dst"
+            n=$((n + 1))
+            echo "[+] diperbarui: ${dst}"
+        fi
+    done
     chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
-
-    cp "$D/sshws/ssh-ws.service"      /etc/systemd/system/ssh-ws.service
-    cp "$D/sshws/ovpn-ws.service"     /etc/systemd/system/ovpn-ws.service
-    cp "$D/sshws/ohp-ssh.service"     /etc/systemd/system/ohp-ssh.service
-    cp "$D/sshws/ohp-openvpn.service" /etc/systemd/system/ohp-openvpn.service
-    echo "[+] Menu, manager, dan service diperbarui ke versi $(cat "$D/versi" 2>/dev/null || echo ?)"
+    echo "[+] ${n} file diperbarui ke versi $(cat "$D/versi" 2>/dev/null || echo ?)"
     return 0
 }
 
@@ -232,13 +224,142 @@ echo -e "${CYAN}====================================================${NC}"
 echo -e "${GREEN}   UPDATE TUNNELING SERVER                          ${NC}"
 echo -e "${CYAN}====================================================${NC}"
 
-run_step "Swapfile 2GB"                       "$D/install/swap.sh"  0
-run_step "Persiapan sistem & dependensi"      step_prepare
-run_step "gotop (monitor sistem ringan)"      "$D/install/gotop.sh" 0
-run_step "Perbarui menu, manager & service"   step_files
-run_step "Sinkron HAProxy & Nginx"            step_proxy
-run_step "Config & hardening"                 step_config
-run_step "Aktifkan layanan"                   step_services
+# =====================================================================
+# Daftar file yang disalin (sumber di repo | tujuan di server)
+# =====================================================================
+FILE_MAP=(
+    "menu/tunnel-lib|/usr/local/lib/tunnel-lib"
+    "plus/udp-custom.sh|/usr/local/lib/tunnel-plus/udp-custom.sh"
+    "plus/slowdns.sh|/usr/local/lib/tunnel-plus/slowdns.sh"
+    "menu/ssh-mgr|/usr/local/bin/ssh-mgr"
+    "menu/xray-mgr|/usr/local/bin/xray-mgr"
+    "menu/limit-guard|/usr/local/bin/limit-guard"
+    "menu/tunnel-clean|/usr/local/bin/tunnel-clean"
+    "sshws/ssh-ws|/usr/local/bin/ssh-ws"
+    "sshws/ovpn-ws|/usr/local/bin/ovpn-ws"
+    "sshws/ohp-handler|/usr/local/bin/ohp-handler"
+    "menu/menu|/usr/bin/menu"
+    "versi|/etc/tunnel/versi"
+    "sshws/ssh-ws.service|/etc/systemd/system/ssh-ws.service"
+    "sshws/ovpn-ws.service|/etc/systemd/system/ovpn-ws.service"
+    "sshws/ohp-ssh.service|/etc/systemd/system/ohp-ssh.service"
+    "sshws/ohp-openvpn.service|/etc/systemd/system/ohp-openvpn.service"
+)
+
+# =====================================================================
+# Pengecekan: return 0 = perlu dijalankan, 1 = sudah beres (dilewati)
+# =====================================================================
+need_swap() {
+    # Pernah dilewati (container/disk kurang/gagal): jangan dicoba ulang otomatis.
+    # Hapus /etc/tunnel/.swap-skipped untuk mencoba lagi.
+    [[ ! -f /etc/tunnel/.swap-skipped ]] || return 1
+    [[ -z "$(swapon --noheadings --show=NAME 2>/dev/null)" ]] || return 1
+    local virt
+    virt=$(systemd-detect-virt --container 2>/dev/null || true)
+    [[ -z "$virt" || "$virt" == "none" ]]
+}
+
+need_prepare() {
+    local b
+    for b in jq socat cron ip iptables ethtool flock prlimit pgrep; do
+        command -v "$b" >/dev/null 2>&1 || return 0
+    done
+    if [[ -f /var/log/syslog ]]; then
+        local sz
+        sz=$(stat -c %s /var/log/syslog 2>/dev/null || echo 0)
+        [[ "$sz" =~ ^[0-9]+$ && "$sz" -gt 209715200 ]] && return 0
+    fi
+    return 1
+}
+
+need_gotop() {
+    ! command -v gotop >/dev/null 2>&1
+}
+
+need_files() {
+    local pair
+    for pair in "${FILE_MAP[@]}"; do
+        cmp -s "$D/${pair%%|*}" "${pair##*|}" || return 0
+    done
+    return 1
+}
+
+need_proxy() {
+    local HAP_CFG=/etc/haproxy/haproxy.cfg NGX_CFG=/etc/nginx/sites-available/tunneling cnt=0
+    if [[ -f "$HAP_CFG" ]] && ! grep -q 'ft_ovpn_ssl' "$HAP_CFG"; then return 0; fi
+    if [[ -f "$NGX_CFG" ]]; then
+        cnt=$(grep -c 'location \^~ /backup/' "$NGX_CFG" 2>/dev/null || true)
+        [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
+        if ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q 'location = /ss-ws' "$NGX_CFG" \
+           || ! grep -q '/ss-grpc' "$NGX_CFG" || [[ "$cnt" -lt 3 ]]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+need_config() {
+    local CONF=/etc/tunnel/config.conf k PORT _bf
+    [[ -s "$CONF" ]] || return 0
+    for k in SCRIPT_NAME BUG_HOST WS_RESPONSE WS_RESPONSE_COLOR BACKEND_URL LOCK_HOURS EXPIRED_PURGE_DAYS \
+             IDLE_DISCONNECT_ENABLED IDLE_KICK_MINS AUTO_CLEAN_LOGS AUTO_CLEAN_HOURS LOW_RAM_MODE; do
+        grep -q "^${k}=" "$CONF" || return 0
+    done
+    for PORT in 7100 7200 7300; do
+        _bf="/etc/systemd/system/badvpn-${PORT}.service"
+        if [[ -f "$_bf" ]] && ! grep -q '^LimitNOFILE=' "$_bf"; then return 0; fi
+    done
+    [[ -f /etc/systemd/journald.conf.d/90-tunnel-guard.conf ]] || return 0
+    [[ -f /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf && ! -s /etc/systemd/journald.conf.d/99-tunnel-lowmem.conf ]] && return 0
+    return 1
+}
+
+# Layanan diaktifkan ulang hanya bila ada step lain yang berjalan, atau
+# DB/cron hilang. PLAN_COUNT = jumlah step yang sudah masuk rencana.
+need_services() {
+    [[ "$PLAN_COUNT" -gt 0 ]] && return 0
+    [[ -s /etc/tunnel/ssh-accounts.db ]] || return 0
+    [[ -f /etc/cron.d/tunnel-limit-guard && -f /etc/cron.d/tunnel-auto-clean ]] || return 0
+    return 1
+}
+
+# =====================================================================
+# Susun rencana: hanya step yang benar-benar dibutuhkan
+# =====================================================================
+PLAN=()          # "judul|runner|fatal"
+PLAN_COUNT=0
+add_plan() {     # add_plan <needfn> <judul> <runner> [fatal]
+    if "$1"; then
+        PLAN+=("$2|$3|${4:-1}")
+        PLAN_COUNT=${#PLAN[@]}
+    else
+        echo -e "  ${DIM}• sudah beres, dilewati: $2${NC}"
+    fi
+}
+
+echo ""
+echo -e "${DIM}Memeriksa apa yang perlu diperbarui...${NC}"
+add_plan need_swap      "Swapfile 2GB"                      "$D/install/swap.sh"  0
+add_plan need_prepare   "Persiapan sistem & dependensi"     step_prepare
+add_plan need_gotop     "gotop (monitor sistem ringan)"     "$D/install/gotop.sh" 0
+add_plan need_files     "Perbarui menu, manager & service"  step_files
+add_plan need_proxy     "Sinkron HAProxy & Nginx"           step_proxy
+add_plan need_config    "Config & hardening"                step_config
+add_plan need_services  "Aktifkan layanan"                  step_services
+
+if [[ ${#PLAN[@]} -eq 0 ]]; then
+    echo ""
+    echo -e "${GREEN}${BAR_HEAVY}${NC}"
+    echo -e "  ${GREEN}${BOLD}✔ SUDAH TERBARU${NC}  versi $(cat "$D/versi" 2>/dev/null || echo ?)  ${DIM}— tidak ada yang perlu diperbarui${NC}"
+    echo -e "${GREEN}${BAR_HEAVY}${NC}"
+    exit 0
+fi
+
+TOTAL_STEPS=${#PLAN[@]}
+for entry in "${PLAN[@]}"; do
+    IFS='|' read -r _title _runner _fatal <<< "$entry"
+    run_step "$_title" "$_runner" "$_fatal"
+done
 
 echo ""
 echo -e "${GREEN}${BAR_HEAVY}${NC}"

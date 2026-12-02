@@ -5,6 +5,14 @@ GREEN="${GREEN:-\033[0;32m}"; YELLOW="${YELLOW:-\033[0;33m}"; NC="${NC:-\033[0m}
 
 SWAP_FILE="${SWAP_FILE:-/swapfile}"
 SWAP_MB="${SWAP_MB:-2048}"
+SKIP_MARK="/etc/tunnel/.swap-skipped"
+
+# Catat alasan skip supaya update.sh tidak mencoba ulang tiap kali.
+# Hapus file ini untuk memaksa percobaan ulang.
+mark_skip() {
+    mkdir -p /etc/tunnel 2>/dev/null || return 0
+    echo "$1" > "$SKIP_MARK" 2>/dev/null || true
+}
 
 echo -e "${YELLOW}[+] Menyiapkan swapfile ${SWAP_MB}MB...${NC}"
 
@@ -19,6 +27,7 @@ fi
 virt=$(systemd-detect-virt --container 2>/dev/null || true)
 if [[ -n "$virt" && "$virt" != "none" ]]; then
     echo -e "${YELLOW}[!] Terdeteksi container (${virt}), swap dilewati.${NC}"
+    mark_skip "container:${virt}"
     exit 0
 fi
 
@@ -26,6 +35,7 @@ fi
 avail_mb=$(df -Pm "$(dirname "$SWAP_FILE")" 2>/dev/null | awk 'NR==2{print $4}')
 if [[ -z "$avail_mb" || "$avail_mb" -lt $((SWAP_MB + 1024)) ]]; then
     echo -e "${YELLOW}[!] Ruang disk tidak cukup untuk swap ${SWAP_MB}MB (sisa ${avail_mb:-?}MB), dilewati.${NC}"
+    mark_skip "disk:${avail_mb:-?}MB"
     exit 0
 fi
 
@@ -48,8 +58,10 @@ if mkswap "$SWAP_FILE" >/dev/null 2>&1 && swapon "$SWAP_FILE" 2>/dev/null; then
     printf 'vm.swappiness=10\nvm.vfs_cache_pressure=50\n' > /etc/sysctl.d/99-swap.conf
     sysctl -p /etc/sysctl.d/99-swap.conf >/dev/null 2>&1 || true
     echo -e "${GREEN}[+] Swapfile ${SWAP_MB}MB aktif di ${SWAP_FILE}${NC}"
+    rm -f "$SKIP_MARK" 2>/dev/null || true
 else
     rm -f "$SWAP_FILE" 2>/dev/null || true
     echo -e "${YELLOW}[!] Gagal mengaktifkan swap (kernel/filesystem tidak mendukung), dilewati.${NC}"
+    mark_skip "mkswap-swapon-gagal"
 fi
 exit 0
