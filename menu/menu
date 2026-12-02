@@ -438,11 +438,11 @@ show_main_menu() {
 
     # Main Menu
     ui_section "MAIN MENU"
-    ui_menu_row "01" "SSH / OpenVPN"        "05" "Bot Telegram"
-    ui_menu_row "02" "Xray Manager"         "06" "Update Script"
-    ui_menu_row "03" "Add Bug Config"       "07" "Backup & Restore"
-    ui_menu_row "04" "Theme Color"          "08" "Features"
-    ui_menu_row "09" "Change Script Name"
+    ui_menu_row "01" "SSH / OpenVPN"        "06" "Update Script"
+    ui_menu_row "02" "Xray Manager"         "07" "Backup & Restore"
+    ui_menu_row "03" "Add Bug Config"       "08" "Features"
+    ui_menu_row "04" "Theme Color"          "09" "Extra Packages"
+    ui_menu_row "05" "Bot Telegram"         "10" "Change Script Name"
 
     # Footer
     ui_box_mid
@@ -1082,6 +1082,8 @@ menu_status_detail() {
         info=$(ui_trunc "$info" 23)
         if [[ "$ok" -eq 1 ]]; then
             st="${GR}● ON ${NC}"
+        elif [[ "$ok" -eq 2 ]]; then
+            st="${DIM}─ N/A${NC}"
         else
             st="${RD}○ OFF${NC}"
         fi
@@ -1138,16 +1140,16 @@ menu_status_detail() {
             "$TH2" "$NC"
     }
 
-    local s_ssh=0 s_udp=0 s_ovpn_ssl=0 s_ovpn_ws=0 s_ovpn_udp=0 s_ovpn_tcp=0
+    local s_ssh=0 s_ovpn_ssl=0 s_ovpn_ws=0 s_ovpn_udp=0 s_ovpn_tcp=0
     local s_ohp_ssh=0 s_ohp_ovpn=0 s_wsepro=0 s_bad71=0 s_bad72=0 s_bad73=0
     local s_hap=0 s_cron=0 s_nginx=0
+    local i_udp=0 s_udp=2 i_sdns=0 s_sdns=2
     local s_vm_tls=0 s_vm_ntls=0 s_vm_grpc=0 s_vm_hu=0 s_vm_xhttp=0
     local s_vl_tls=0 s_vl_ntls=0 s_vl_grpc=0 s_vl_hu=0 s_vl_xhttp=0
     local s_tr_tls=0 s_tr_ntls=0 s_tr_grpc=0 s_tr_hu=0 s_tr_xhttp=0
     local s_ss_ws=0 s_ss_nws=0 s_ss_grpc=0
 
     _svc_any ssh sshd && s_ssh=1
-    _svc_active udp-custom && s_udp=1
     _svc_active openvpn@server && s_ovpn_udp=1
     _svc_active openvpn@tcp && s_ovpn_tcp=1
     _svc_active haproxy && s_hap=1
@@ -1157,6 +1159,15 @@ menu_status_detail() {
     _svc_active badvpn-7100 && s_bad71=1
     _svc_active badvpn-7200 && s_bad72=1
     _svc_active badvpn-7300 && s_bad73=1
+
+    if [[ -x "${UDP_BIN:-/usr/local/bin/udp-custom}" && -f "${UDP_UNIT:-/etc/systemd/system/udp-custom.service}" ]]; then
+        i_udp=1
+        if _svc_active udp-custom; then s_udp=1; else s_udp=0; fi
+    fi
+    if [[ -x "${SDNS_BIN:-/usr/local/bin/dnstt-server}" && -f "${SDNS_UNIT:-/etc/systemd/system/slowdns.service}" ]]; then
+        i_sdns=1
+        if _svc_active slowdns; then s_sdns=1; else s_sdns=0; fi
+    fi
 
     [[ $s_ovpn_tcp -eq 1 && $s_hap -eq 1 ]] && _hap_has "ft_ovpn_ssl" && s_ovpn_ssl=1
     [[ $s_ovpn_tcp -eq 1 && $s_nginx -eq 1 && $s_hap -eq 1 ]] && _svc_active ovpn-ws && _nginx_loc "/ovpn" && s_ovpn_ws=1
@@ -1189,15 +1200,26 @@ menu_status_detail() {
         _xray_tag "shadowsocks" && s_ss_nws=1
     fi
 
-    local c_core=$(( s_ssh + s_udp + s_wsepro + s_ohp_ssh + s_ohp_ovpn + s_bad71 + s_bad72 + s_bad73 + s_hap + s_nginx + s_cron ))
+    local c_core=$(( s_ssh + s_wsepro + s_ohp_ssh + s_ohp_ovpn + s_bad71 + s_bad72 + s_bad73 + s_hap + s_nginx + s_cron ))
     local c_ovpn=$(( s_ovpn_udp + s_ovpn_tcp + s_ovpn_ssl + s_ovpn_ws ))
     local c_xray=$(( s_vm_tls + s_vm_ntls + s_vm_grpc + s_vm_hu + s_vm_xhttp + s_vl_tls + s_vl_ntls + s_vl_grpc + s_vl_hu + s_vl_xhttp + s_tr_tls + s_tr_ntls + s_tr_grpc + s_tr_hu + s_tr_xhttp + s_ss_ws + s_ss_nws + s_ss_grpc ))
-    local c_tot=$(( c_core + c_ovpn + c_xray ))
+    local c_extra=$(( (s_udp == 1 ? 1 : 0) + (s_sdns == 1 ? 1 : 0) ))
+    local m_extra=$(( i_udp + i_sdns ))
+    local c_tot=$(( c_core + c_ovpn + c_xray + c_extra ))
+    local m_tot=$(( 32 + m_extra ))
 
-    local b_tot="${c_tot}/33 ON" b_core="${c_core}/11 ON" b_ovpn="${c_ovpn}/4 ON" b_xray="${c_xray}/18 ON"
+    local b_tot="${c_tot}/${m_tot} ON" b_core="${c_core}/10 ON" b_ovpn="${c_ovpn}/4 ON" b_xray="${c_xray}/18 ON"
+    local b_extra col_extra
+    if (( m_extra > 0 )); then
+        b_extra="${c_extra}/${m_extra} ON"
+        col_extra=$(_badge_col "$c_extra" "$m_extra")
+    else
+        b_extra="OPTIONAL"
+        col_extra="$DIM"
+    fi
     local col_tot col_core col_ovpn col_xray hdr_vlen ftr_vlen
-    col_tot=$(_badge_col "$c_tot" 33)
-    col_core=$(_badge_col "$c_core" 11)
+    col_tot=$(_badge_col "$c_tot" "$m_tot")
+    col_core=$(_badge_col "$c_core" 10)
     col_ovpn=$(_badge_col "$c_ovpn" 4)
     col_xray=$(_badge_col "$c_xray" 18)
     hdr_vlen=$(( 28 + ${#b_tot} ))
@@ -1209,7 +1231,6 @@ menu_status_detail() {
 
     ui_section "SSH, OHP & CORE" "${#b_core}" "${col_core}${b_core}${NC}"
     _svc_row "SSH / TUN (OpenSSH)"   "22, 109, 143, 442" "$s_ssh"
-    _svc_row "SSH UDP Custom"        "36712/UDP"         "$s_udp"
     _svc_row "SSH WebSocket (ePRO)"  "80, 443, 2082"     "$s_wsepro"
     _svc_row "OHP OpenSSH"           "8181 -> 22"        "$s_ohp_ssh"
     _svc_row "OHP OpenVPN"           "8383 -> 1194"      "$s_ohp_ovpn"
@@ -1230,6 +1251,10 @@ menu_status_detail() {
     _xray5_row "Trojan"      "WS-TLS" "$s_tr_tls" "WS-NTLS" "$s_tr_ntls" "gRPC" "$s_tr_grpc" "HU" "$s_tr_hu" "XHTTP" "$s_tr_xhttp"
     _xray3_row "Shadowsocks" "WS"     "$s_ss_ws"  "Non-WS"  "$s_ss_nws"  "gRPC" "$s_ss_grpc"
     ui_row 19 "  ${DIM}HU = HTTP Upgrade${NC}"
+
+    ui_section "EXTRA PACKAGES" "${#b_extra}" "${col_extra}${b_extra}${NC}"
+    _svc_row "SSH UDP Custom"        "36712/UDP (addon)"   "$s_udp"
+    _svc_row "SlowDNS (DNSTT)"       "53/5300 (HC & 1ft)"  "$s_sdns"
 
     ui_box_mid
     ui_row_center "$ftr_vlen" "${TH}${script_hdr}${NC}  ${DIM}•${NC}  ${DIM}v${ver}${NC}  ${DIM}•${NC}  ${GR}●${NC} ${DIM}ON${NC}  ${RD}○${NC} ${DIM}OFF${NC}"
@@ -1296,7 +1321,8 @@ menu_restart_all() {
     echo "[*] Merestart semua service..."
     sshd -t 2>/dev/null && systemctl restart ssh
     systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 cron vnstat 2>/dev/null || true
-    systemctl restart udp-custom 2>/dev/null || true
+    [[ -f /etc/systemd/system/udp-custom.service ]] && systemctl restart udp-custom 2>/dev/null || true
+    [[ -f /etc/systemd/system/slowdns.service ]] && systemctl restart slowdns 2>/dev/null || true
     systemctl reset-failed xray 2>/dev/null || true
     systemctl restart xray 2>/dev/null || true
     systemctl restart openvpn@server openvpn@tcp 2>/dev/null || true
@@ -1435,7 +1461,7 @@ backup_create() {
     fi
 
     local targets=() p
-    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/issue.net etc/cron.d/tunnel-auto-reboot; do
+    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/slowdns etc/udp-custom etc/issue.net etc/cron.d/tunnel-auto-reboot; do
         [[ -e "/${p}" ]] && targets+=("$p")
     done
     if [[ ${#targets[@]} -eq 0 ]]; then
@@ -1697,6 +1723,15 @@ backup_restore() {
     if [[ -d "${stage_dir}/etc/openvpn" ]]; then
         mkdir -p /etc/openvpn
         cp -a "${stage_dir}/etc/openvpn/." /etc/openvpn/
+    fi
+    if [[ -d "${stage_dir}/etc/slowdns" ]]; then
+        mkdir -p /etc/slowdns
+        cp -a "${stage_dir}/etc/slowdns/." /etc/slowdns/
+        [[ -f /etc/slowdns/server.key ]] && chmod 600 /etc/slowdns/server.key
+    fi
+    if [[ -d "${stage_dir}/etc/udp-custom" ]]; then
+        mkdir -p /etc/udp-custom
+        cp -a "${stage_dir}/etc/udp-custom/." /etc/udp-custom/
     fi
     if [[ -f "${stage_dir}/etc/issue.net" ]]; then
         cp -a "${stage_dir}/etc/issue.net" /etc/issue.net
@@ -2521,7 +2556,12 @@ feature_info_ports() {
     ui_info_row "OpenSSH" "22, 109, 143, 442"                  "$WH"
     ui_info_row "SSH WS"  "80 (HTTP), 2082 (internal)"         "$WH"
     ui_info_row "SSH TLS" "443 (HAProxy Direct & WS TLS)"      "$WH"
-    ui_info_row "SSH UDP" "36712 (UDP Custom)"                 "$WH"
+    if [[ -x "${UDP_BIN:-/usr/local/bin/udp-custom}" && -f "${UDP_UNIT:-/etc/systemd/system/udp-custom.service}" ]]; then
+        ui_info_row "SSH UDP" "36712 (UDP Custom - Addon)"     "$WH"
+    fi
+    if [[ -x "${SDNS_BIN:-/usr/local/bin/dnstt-server}" && -f "${SDNS_UNIT:-/etc/systemd/system/slowdns.service}" ]]; then
+        ui_info_row "SlowDNS" "53/5300 UDP (HC & 1ftTunnel)"   "$WH"
+    fi
     ui_info_row "OHP"     "8181 (SSH), 8383 (OpenVPN TCP)"     "$WH"
     ui_info_row "BadVPN"  "7100, 7200, 7300 (UDPGW)"           "$WH"
     ui_info_row "OpenVPN" "1194 UDP/TCP, 990 SSL, 443 /ovpn"   "$WH"
@@ -2826,11 +2866,239 @@ menu_features() {
 }
 
 # =====================================================================
+# EXTRA PACKAGES (PLUS ADDONS: UDP CUSTOM & SLOWDNS)
+# =====================================================================
+plus_script() {
+    local name="$1" sdir=""
+    if [[ -f "/usr/local/lib/tunnel-plus/${name}" ]]; then
+        printf '/usr/local/lib/tunnel-plus/%s' "$name"
+        return 0
+    fi
+    sdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+    if [[ -n "$sdir" && -f "${sdir}/../plus/${name}" ]]; then
+        printf '%s/../plus/%s' "$sdir" "$name"
+        return 0
+    fi
+    return 1
+}
+
+extra_udp_custom() {
+    local script st opt ans
+    if ! script=$(plus_script "udp-custom.sh"); then
+        echo -e "${RD}[-] Modul plus/udp-custom.sh tidak ditemukan. Jalankan Update Script.${NC}"
+        pause_enter
+        return
+    fi
+    while true; do
+        clear
+        st=$(bash "$script" status 2>/dev/null || true)
+        [[ -z "$st" ]] && st="NOT_INSTALLED"
+        ui_box_top
+        ui_row_center 21 "${TH}EXTRA: SSH UDP CUSTOM${NC}"
+        ui_section "STATUS"
+        case "$st" in
+            ACTIVE)        ui_info_row "Status" "INSTALLED (ACTIVE)" "$GR" ;;
+            INACTIVE)      ui_info_row "Status" "INSTALLED (STOPPED)" "$YL" ;;
+            *)             ui_info_row "Status" "NOT INSTALLED" "$RD" ;;
+        esac
+        ui_info_row "Port"   "36712/UDP (Redirect 1-65535)" "$WH"
+        ui_info_row "SSH UI" "$([[ "$st" != "NOT_INSTALLED" ]] && echo "Ditampilkan di SSH Create/Trial" || echo "Disembunyikan di SSH Create/Trial")" "$DIM"
+        ui_section "ACTIONS"
+        if [[ "$st" == "NOT_INSTALLED" ]]; then
+            ui_menu_row "01" "Install SSH UDP Custom"
+        else
+            ui_menu_row "01" "Reinstall SSH UDP Custom"
+            ui_menu_row "02" "Restart SSH UDP Custom"
+            ui_menu_row "03" "Uninstall SSH UDP Custom"
+        fi
+        ui_box_mid
+        ui_row_center 26 "${TH}[0]${NC} ${WH}Back to Extra Packages${NC}"
+        ui_box_bot
+        echo ""
+        read -rp "  Pilih : " opt
+        case "$opt" in
+            1|01)
+                echo ""
+                bash "$script" install || true
+                pause_enter
+                ;;
+            2|02)
+                if [[ "$st" != "NOT_INSTALLED" ]]; then
+                    echo ""
+                    bash "$script" restart || true
+                    pause_enter
+                fi
+                ;;
+            3|03)
+                if [[ "$st" != "NOT_INSTALLED" ]]; then
+                    read -rp "  Yakin uninstall SSH UDP Custom? [y/N]: " ans
+                    if [[ "$ans" =~ ^[Yy]$ ]]; then
+                        echo ""
+                        bash "$script" uninstall || true
+                    fi
+                    pause_enter
+                fi
+                ;;
+            0|00|x|X|"") return ;;
+        esac
+    done
+}
+
+extra_slowdns() {
+    local script st opt ans dom ns_def ns_in dns_in sd_ns sd_dns sd_pub
+    if ! script=$(plus_script "slowdns.sh"); then
+        echo -e "${RD}[-] Modul plus/slowdns.sh tidak ditemukan. Jalankan Update Script.${NC}"
+        pause_enter
+        return
+    fi
+    while true; do
+        clear
+        st=$(bash "$script" status 2>/dev/null || true)
+        [[ -z "$st" ]] && st="NOT_INSTALLED"
+        sd_ns="-"; sd_dns="1.1.1.1"; sd_pub="-"
+        if [[ -f /etc/slowdns/slowdns.conf ]]; then
+            sd_ns=$(awk -F= '/^SLOWDNS_NS=/{gsub(/^"|"$/,"",$2); print $2; exit}' /etc/slowdns/slowdns.conf 2>/dev/null || echo "-")
+            sd_dns=$(awk -F= '/^SLOWDNS_DNS=/{gsub(/^"|"$/,"",$2); print $2; exit}' /etc/slowdns/slowdns.conf 2>/dev/null || echo "1.1.1.1")
+        fi
+        [[ -f /etc/slowdns/server.pub ]] && sd_pub=$(tr -d '\r\n' < /etc/slowdns/server.pub 2>/dev/null || echo "-")
+
+        ui_box_top
+        ui_row_center 31 "${TH}EXTRA: SLOWDNS (HC & 1FTTUNNEL)${NC}"
+        ui_section "STATUS"
+        case "$st" in
+            ACTIVE)        ui_info_row "Status" "INSTALLED (ACTIVE)" "$GR" ;;
+            INACTIVE)      ui_info_row "Status" "INSTALLED (STOPPED)" "$YL" ;;
+            *)             ui_info_row "Status" "NOT INSTALLED" "$RD" ;;
+        esac
+        ui_info_row "NS Dom" "$sd_ns"  "$TH"
+        ui_info_row "DNS"    "$sd_dns" "$WH"
+        ui_info_row "PubKey" "$sd_pub" "$WH"
+        ui_section "ACTIONS"
+        if [[ "$st" == "NOT_INSTALLED" ]]; then
+            ui_menu_row "01" "Install SlowDNS (HTTP Custom & 1ftTunnel)"
+        else
+            ui_menu_row "01" "Lihat Detail Lengkap (Full PubKey)"
+            ui_menu_row "02" "Ubah NS Domain"
+            ui_menu_row "03" "Ubah DNS Resolver"
+            ui_menu_row "04" "Generate Ulang PubKey"
+            ui_menu_row "05" "Restart SlowDNS"
+            ui_menu_row "06" "Uninstall SlowDNS"
+        fi
+        ui_box_mid
+        ui_row_center 26 "${TH}[0]${NC} ${WH}Back to Extra Packages${NC}"
+        ui_box_bot
+        echo ""
+        read -rp "  Pilih : " opt
+        if [[ "$st" == "NOT_INSTALLED" ]]; then
+            case "$opt" in
+                1|01)
+                    dom=$(get_domain)
+                    ns_def=""
+                    [[ -n "$dom" && "$dom" != "$MY_IP" && "$dom" != "yourdomain.com" ]] && ns_def="ns.${dom}"
+                    print_sgl
+                    echo -e "  ${DIM}Pastikan record NS (mis. ns.domain.com -> A record VPS) sudah diatur.${NC}"
+                    read -rp "  NS Domain [${ns_def:-ns.domainanda.com}] : " ns_in
+                    ns_in="${ns_in:-$ns_def}"
+                    read -rp "  DNS Resolver [1.1.1.1]                  : " dns_in
+                    dns_in="${dns_in:-1.1.1.1}"
+                    echo ""
+                    bash "$script" install "$ns_in" "$dns_in" || true
+                    pause_enter
+                    ;;
+                0|00|x|X|"") return ;;
+            esac
+        else
+            case "$opt" in
+                1|01)
+                    clear
+                    print_dbl
+                    print_center "[ SLOWDNS INFO (HTTP CUSTOM & 1FTTUNNEL) ]" "$TH"
+                    print_dbl
+                    bash "$script" info || true
+                    print_dbl
+                    pause_enter
+                    ;;
+                2|02)
+                    read -rp "  NS Domain baru : " ns_in
+                    [[ -n "$ns_in" ]] && bash "$script" change-ns "$ns_in" || true
+                    pause_enter
+                    ;;
+                3|03)
+                    read -rp "  DNS Resolver baru (mis. 1.1.1.1 / 8.8.8.8) : " dns_in
+                    [[ -n "$dns_in" ]] && bash "$script" change-dns "$dns_in" || true
+                    pause_enter
+                    ;;
+                4|04)
+                    read -rp "  Generate ulang PubKey? (client lama harus update key) [y/N]: " ans
+                    [[ "$ans" =~ ^[Yy]$ ]] && bash "$script" regen-key || true
+                    pause_enter
+                    ;;
+                5|05)
+                    bash "$script" restart || true
+                    pause_enter
+                    ;;
+                6|06)
+                    read -rp "  Yakin uninstall SlowDNS? [y/N]: " ans
+                    if [[ "$ans" =~ ^[Yy]$ ]]; then
+                        echo ""
+                        bash "$script" uninstall || true
+                    fi
+                    pause_enter
+                    ;;
+                0|00|x|X|"") return ;;
+            esac
+        fi
+    done
+}
+
+menu_extra_packages() {
+    while true; do
+        clear
+        local udp_st="NOT INSTALLED" sdns_st="NOT INSTALLED"
+        local udp_col="$DIM" sdns_col="$DIM"
+        local sc
+        if sc=$(plus_script "udp-custom.sh"); then
+            case "$(bash "$sc" status 2>/dev/null || true)" in
+                ACTIVE)   udp_st="ACTIVE";   udp_col="$GR" ;;
+                INACTIVE) udp_st="STOPPED";  udp_col="$YL" ;;
+            esac
+        fi
+        if sc=$(plus_script "slowdns.sh"); then
+            case "$(bash "$sc" status 2>/dev/null || true)" in
+                ACTIVE)   sdns_st="ACTIVE";  sdns_col="$GR" ;;
+                INACTIVE) sdns_st="STOPPED"; sdns_col="$YL" ;;
+            esac
+        fi
+
+        ui_box_top
+        ui_row_center 24 "${TH}EXTRA PACKAGES (ADD-ONS)${NC}"
+        ui_section "INSTALLED STATUS"
+        ui_info_row "UDP Cst" "$udp_st (36712/UDP)"  "$udp_col"
+        ui_info_row "SlowDNS" "$sdns_st (HC & 1ft)"  "$sdns_col"
+        ui_section "PACKAGE MANAGER"
+        ui_menu_row "01" "SSH UDP Custom (Install / Uninstall)"
+        ui_menu_row "02" "SlowDNS - HTTP Custom & 1ftTunnel"
+        ui_box_mid
+        ui_row_center 21 "${TH}[0]${NC} ${WH}Back to Main Menu${NC}"
+        ui_box_bot
+        echo ""
+        printf "  %b›%b %bSelect option [1-2, 0]%b : " "$TH" "$NC" "$WH" "$NC"
+        read -r EOPT
+        case "$EOPT" in
+            1|01) extra_udp_custom ;;
+            2|02) extra_slowdns ;;
+            0|00|x|X|"") return ;;
+            *) echo -e "  ${RD}Pilihan tidak valid.${NC}"; sleep 1 ;;
+        esac
+    done
+}
+
+# =====================================================================
 # MAIN LOOP
 # =====================================================================
 while true; do
     show_main_menu
-    printf "  %b›%b %bSelect option [1-9, r, x]%b : " "$TH" "$NC" "$WH" "$NC"
+    printf "  %b›%b %bSelect option [1-10, r, x]%b : " "$TH" "$NC" "$WH" "$NC"
     read -r OPT
     case "$OPT" in
         1|01) menu_ssh ;;
@@ -2841,7 +3109,8 @@ while true; do
         6|06) menu_update ;;
         7|07) menu_backup ;;
         8|08) menu_features ;;
-        9|09) menu_script_name ;;
+        9|09) menu_extra_packages ;;
+        10)   menu_script_name ;;
         r|R)
             read -rp "  Yakin reboot server sekarang? [y/N]: " RB
             [[ "$RB" =~ ^[Yy]$ ]] && reboot

@@ -50,10 +50,11 @@ Autoscript tunneling server **100% pure Bash (tanpa Python)** untuk Ubuntu 20.04
   - XHTTP (`80`/`443`): `/vless-xhttp`, `/vmess-xhttp`, `/trojan-xhttp`
   - Shadowsocks Non-WS (`8388` `chacha20-ietf-poly1305`) + WS (`/ss-ws`) + gRPC (`ss-grpc`)
 - **OpenVPN Lengkap (PAM Auth)** terpadu dengan akun SSH:
-  - UDP `1194` (`/root/client-udp-1194.ovpn`, `10.9.0.0/24`)
-  - TCP `1194` (`/root/client-tcp-1194.ovpn`, `10.9.1.0/24`)
-  - SSL `990` (`/root/client-ssl-990.ovpn`, via HAProxy)
-  - WS-SSL `443 /ovpn` (`/root/client-ws-ssl.ovpn`, via `ovpn-ws` `:2083`)
+  - UDP `1194` (`10.9.0.0/24`)
+  - TCP `1194` (`10.9.1.0/24`)
+  - SSL `990` (via HAProxy)
+  - WS-SSL `443 /ovpn` (via `ovpn-ws` `:2083`)
+- **Extra Packages (`plus/`)**: Add-on opsional install/uninstall langsung dari menu `[09] Extra Packages` (SSH UDP Custom `:36712` & SlowDNS/DNSTT untuk HTTP Custom & 1ftTunnel).
 - **BadVPN (`7100/7200/7300`)** + panel status live `[ SHOW ALL SERVICE SYSTEM ]` (27 layanan).
 - **SSL Otomatis via `acme.sh`** (Let's Encrypt, pure shell) + verifikasi DNS 1–30x.
 - **Limit IP & Limit Kuota GB (`0 = unlimited`)** + **Trial per Menit** untuk SSH/WS/OVPN dan Xray (VMess, VLESS, Trojan, Shadowsocks per-user).

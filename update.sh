@@ -11,9 +11,11 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1 || true
 apt-get install -y jq socat cron util-linux procps iproute2 iptables ethtool >/dev/null 2>&1 || true
 
-mkdir -p /usr/local/lib /etc/tunnel/usage /var/log/xray /var/www/backup
+mkdir -p /usr/local/lib /usr/local/lib/tunnel-plus /etc/tunnel/usage /var/log/xray /var/www/backup
 chmod 711 /var/www/backup
 cp "$D/menu/tunnel-lib"  /usr/local/lib/tunnel-lib
+cp "$D/plus/udp-custom.sh" /usr/local/lib/tunnel-plus/udp-custom.sh
+cp "$D/plus/slowdns.sh"    /usr/local/lib/tunnel-plus/slowdns.sh
 cp "$D/menu/ssh-mgr"     /usr/local/bin/ssh-mgr
 cp "$D/menu/xray-mgr"    /usr/local/bin/xray-mgr
 cp "$D/menu/limit-guard"  /usr/local/bin/limit-guard
@@ -23,7 +25,7 @@ cp "$D/sshws/ovpn-ws"             /usr/local/bin/ovpn-ws
 cp "$D/sshws/ohp-handler"         /usr/local/bin/ohp-handler
 cp "$D/menu/menu"                 /usr/bin/menu
 cp "$D/versi" /etc/tunnel/versi 2>/dev/null || true
-chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
+chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
 
 cp "$D/sshws/ssh-ws.service"      /etc/systemd/system/ssh-ws.service
 cp "$D/sshws/ovpn-ws.service"     /etc/systemd/system/ovpn-ws.service
@@ -98,10 +100,6 @@ fi
 /usr/local/bin/ssh-mgr ensure-openvpn      # OpenVPN UDP & TCP + status-version 2 + management socket
 /usr/local/bin/ssh-mgr sync-iptables || true
 
-if [[ ! -x /usr/local/bin/udp-custom || ! -f /etc/systemd/system/udp-custom.service ]] && [[ -f "$D/install/udp-custom.sh" ]]; then
-    bash "$D/install/udp-custom.sh" || true
-fi
-
 cat > /etc/cron.d/tunnel-limit-guard << 'CRON'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -119,5 +117,6 @@ systemctl enable --now ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || tru
 systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
 [[ -f /etc/openvpn/tcp.conf ]] && systemctl enable --now openvpn@tcp >/dev/null 2>&1 || true
 [[ -f /etc/systemd/system/udp-custom.service ]] && systemctl enable --now udp-custom >/dev/null 2>&1 || true
+[[ -f /etc/systemd/system/slowdns.service ]] && systemctl enable --now slowdns >/dev/null 2>&1 || true
 netfilter-persistent save >/dev/null 2>&1 || true
 echo "[+] Update selesai. Ketik: menu"

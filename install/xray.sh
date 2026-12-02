@@ -83,15 +83,17 @@ CONFEOF
 fi
 touch /etc/tunnel/ssh-accounts.db /usr/local/etc/xray/accounts.db
 
-mkdir -p /usr/local/lib
+mkdir -p /usr/local/lib /usr/local/lib/tunnel-plus
 cp "${REPO_DIR}/versi" /etc/tunnel/versi 2>/dev/null || true
 cp "${REPO_DIR}/menu/tunnel-lib" /usr/local/lib/tunnel-lib
+cp "${REPO_DIR}/plus/udp-custom.sh" /usr/local/lib/tunnel-plus/udp-custom.sh
+cp "${REPO_DIR}/plus/slowdns.sh" /usr/local/lib/tunnel-plus/slowdns.sh
 cp "${REPO_DIR}/menu/ssh-mgr" /usr/local/bin/ssh-mgr
 cp "${REPO_DIR}/menu/xray-mgr" /usr/local/bin/xray-mgr
 cp "${REPO_DIR}/menu/limit-guard" /usr/local/bin/limit-guard
 cp "${REPO_DIR}/menu/tunnel-clean" /usr/local/bin/tunnel-clean
 cp "${REPO_DIR}/menu/menu" /usr/bin/menu
-chmod +x /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/bin/menu
+chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/bin/menu
 
 /usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
 /usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true

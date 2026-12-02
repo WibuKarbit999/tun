@@ -199,9 +199,11 @@ EOF
         ensure_ovpn_unit /etc/openvpn/tcp.conf openvpn@tcp "$OVPN_TCP_STATUS" "$OVPN_TCP_SOCK" && any_changed=1 || true
     fi
 
-    write_ovpn_client_if_missing /root/client-tcp-1194.ovpn tcp 1194
-    write_ovpn_client_if_missing /root/client-ssl-990.ovpn  tcp 990  "# OpenVPN SSL via HAProxy (:990)"$'\n'
-    write_ovpn_client_if_missing /root/client-ws-ssl.ovpn   tcp 443  "# OpenVPN WebSocket SSL via Nginx/HAProxy (:443 path /ovpn)"$'\n'
+    mkdir -p /etc/openvpn/client
+    write_ovpn_client_if_missing /etc/openvpn/client/client-udp-1194.ovpn udp 1194
+    write_ovpn_client_if_missing /etc/openvpn/client/client-tcp-1194.ovpn tcp 1194
+    write_ovpn_client_if_missing /etc/openvpn/client/client-ssl-990.ovpn  tcp 990  "# OpenVPN SSL via HAProxy (:990)"$'\n'
+    write_ovpn_client_if_missing /etc/openvpn/client/client-ws-ssl.ovpn   tcp 443  "# OpenVPN WebSocket SSL via Nginx/HAProxy (:443 path /ovpn)"$'\n'
 
     if [[ $any_changed -eq 1 ]]; then
         echo "[+] OpenVPN UDP & TCP dikonfigurasi ulang (status-version 2 + management socket)."
@@ -416,6 +418,18 @@ print_detail() {
     hpad=$(( (48 - ${#hdr}) / 2 )); (( hpad < 0 )) && hpad=0
     fpad=$(( (48 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
 
+    local has_udp=0 has_sdns=0 sd_ns="" sd_dns="1.1.1.1" sd_pub=""
+    if [[ -x "${UDP_BIN:-/usr/local/bin/udp-custom}" && -f "${UDP_UNIT:-/etc/systemd/system/udp-custom.service}" ]]; then
+        has_udp=1
+    fi
+    if [[ -x "${SDNS_BIN:-/usr/local/bin/dnstt-server}" && -f "${SDNS_CONF:-/etc/slowdns/slowdns.conf}" && -f "${SDNS_PUB:-/etc/slowdns/server.pub}" ]]; then
+        has_sdns=1
+        sd_ns=$(awk -F= '/^SLOWDNS_NS=/{gsub(/^"|"$/,"",$2); print $2; exit}' "${SDNS_CONF:-/etc/slowdns/slowdns.conf}" 2>/dev/null || true)
+        sd_dns=$(awk -F= '/^SLOWDNS_DNS=/{gsub(/^"|"$/,"",$2); print $2; exit}' "${SDNS_CONF:-/etc/slowdns/slowdns.conf}" 2>/dev/null || true)
+        sd_pub=$(tr -d '\r\n' < "${SDNS_PUB:-/etc/slowdns/server.pub}" 2>/dev/null || true)
+        sd_dns="${sd_dns:-1.1.1.1}"
+    fi
+
     local out
     out=$(
         echo " ${dbl}"
@@ -431,7 +445,9 @@ print_detail() {
         echo " Port WS  : 80,2082"
         echo " Port Tls : 443"
         echo " OpenSSH  : 22,109,143,442"
-        echo " SSH UDP  : 36712 (UDP Custom)"
+        if [[ $has_udp -eq 1 ]]; then
+            echo " SSH UDP  : 36712 (UDP Custom)"
+        fi
         echo " OHP SSH  : 8181 | OHP OVPN : 8383"
         echo " BadVPN   : 7100,7200,7300"
         echo " Ovpn UDP : 1194 | TCP : 1194"
@@ -439,10 +455,16 @@ print_detail() {
         echo " ${sgl}"
         echo " Port 80     : ${domain}:80@${user}:${pass}"
         echo " Port 443    : ${domain}:443@${user}:${pass}"
-        echo " Ovpn UDP    : /root/client-udp-1194.ovpn"
-        echo " Ovpn TCP    : /root/client-tcp-1194.ovpn"
-        echo " Ovpn SSL    : /root/client-ssl-990.ovpn"
-        echo " Ovpn WS-SSL : /root/client-ws-ssl.ovpn"
+        if [[ $has_udp -eq 1 ]]; then
+            echo " SSH UDP     : ${domain}:1-65535@${user}:${pass}"
+        fi
+        if [[ $has_sdns -eq 1 ]]; then
+            echo " ${sgl}"
+            echo " SlowDNS   : 53 / 5300 (HTTP Custom & 1ftTunnel)"
+            echo " NS Domain : ${sd_ns:-belum diatur}"
+            echo " PubKey    : ${sd_pub:-belum tersedia}"
+            echo " DNS       : ${sd_dns}"
+        fi
         echo " ${sgl}"
         echo " Payload WS    : GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
         echo " ${sgl}"

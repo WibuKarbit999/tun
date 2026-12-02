@@ -109,7 +109,8 @@ $(cat /etc/openvpn/server/ta.key)
 OVPNEOF
 }
 
-write_ovpn_client /root/client-udp-1194.ovpn udp 1194
-write_ovpn_client /root/client-tcp-1194.ovpn tcp 1194
-write_ovpn_client /root/client-ssl-990.ovpn  tcp 990  "# OpenVPN SSL via HAProxy (:990)"$'\n'
-write_ovpn_client /root/client-ws-ssl.ovpn   tcp 443  "# OpenVPN WebSocket SSL via Nginx/HAProxy (:443 path /ovpn)"$'\n'
+mkdir -p /etc/openvpn/client
+write_ovpn_client /etc/openvpn/client/client-udp-1194.ovpn udp 1194
+write_ovpn_client /etc/openvpn/client/client-tcp-1194.ovpn tcp 1194
+write_ovpn_client /etc/openvpn/client/client-ssl-990.ovpn  tcp 990  "# OpenVPN SSL via HAProxy (:990)"$'\n'
+write_ovpn_client /etc/openvpn/client/client-ws-ssl.ovpn   tcp 443  "# OpenVPN WebSocket SSL via Nginx/HAProxy (:443 path /ovpn)"$'\n'
