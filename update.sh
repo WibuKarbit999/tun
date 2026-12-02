@@ -94,7 +94,7 @@ fi
 /usr/local/bin/ssh-mgr ensure-openvpn      # OpenVPN UDP & TCP + status-version 2 + management socket
 /usr/local/bin/ssh-mgr sync-iptables || true
 
-if [[ ! -f /etc/systemd/system/udp-custom.service && -f "$D/install/udp-custom.sh" ]]; then
+if [[ ! -x /usr/local/bin/udp-custom || ! -f /etc/systemd/system/udp-custom.service ]] && [[ -f "$D/install/udp-custom.sh" ]]; then
     bash "$D/install/udp-custom.sh" || true
 fi
 

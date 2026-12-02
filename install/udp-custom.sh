@@ -20,11 +20,17 @@ mkdir -p /etc/udp-custom
 if [[ ! -x /usr/local/bin/udp-custom ]]; then
     TMP_BIN=$(mktemp)
     DOWNLOADED=0
-    URLS=(
-        "https://raw.githubusercontent.com/http-custom/udp-custom/main/udp-custom-linux-${ARCH}"
-        "https://github.com/eProDev/udp-custom/raw/main/udp-custom-linux-${ARCH}"
-        "https://raw.githubusercontent.com/SLSTunnel/udp-custom/main/udp-custom-linux-${ARCH}"
-    )
+    if [[ "$ARCH" == "amd64" ]]; then
+        URLS=(
+            "https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-amd64"
+            "https://github.com/Haris131/UDP-Custom/raw/main/udp-custom-linux-amd64"
+        )
+    else
+        URLS=(
+            "https://raw.githubusercontent.com/powermx/udp-custom-arm64/main/udp-custom-linux-arm64"
+            "https://raw.githubusercontent.com/http-custom/udp-custom/main/bin/udp-custom-linux-arm64"
+        )
+    fi
     for url in "${URLS[@]}"; do
         if curl -fsSL --max-time 30 "$url" -o "$TMP_BIN" 2>/dev/null; then
             if [[ -s "$TMP_BIN" && "$(od -An -tx1 -N4 "$TMP_BIN" 2>/dev/null | tr -d ' \n')" == "7f454c46" ]]; then
@@ -62,7 +68,7 @@ After=network.target
 [Service]
 User=root
 Type=simple
-ExecStart=/usr/local/bin/udp-custom server -exclude 22,53,68,80,109,143,442,443,990,1194,2082,2083,7100,7200,7300,8181,8383,8388,36712
+ExecStart=/usr/local/bin/udp-custom server -exclude 53,68,1194,7100,7200,7300,8388,36712
 WorkingDirectory=/etc/udp-custom/
 Restart=always
 RestartSec=2s

@@ -223,95 +223,112 @@ build_links() {
     local p_ws="/${proto}" p_grpc="${proto}-grpc" p_hu="/${proto}-hu" p_xhttp="/${proto}-xhttp"
     case "$proto" in
         vless)
-            LINK_WS_TLS="vless://${uid}@${host}:443?type=ws&path=%2F${proto}&security=tls&sni=${host}#${user}-VLESS-WS-TLS"
-            LINK_WS_HTTP="vless://${uid}@${host}:80?type=ws&path=%2F${proto}&security=none#${user}-VLESS-WS-HTTP"
-            LINK_GRPC="vless://${uid}@${host}:443?type=grpc&serviceName=${p_grpc}&mode=gun&security=tls&sni=${host}#${user}-VLESS-gRPC"
-            LINK_HU_TLS="vless://${uid}@${host}:443?type=httpupgrade&path=%2F${proto}-hu&security=tls&sni=${host}#${user}-VLESS-HU-TLS"
-            LINK_HU_HTTP="vless://${uid}@${host}:80?type=httpupgrade&path=%2F${proto}-hu&security=none#${user}-VLESS-HU-HTTP"
-            LINK_XHTTP_TLS="vless://${uid}@${host}:443?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=tls&sni=${host}#${user}-VLESS-XHTTP-TLS"
-            LINK_XHTTP_HTTP="vless://${uid}@${host}:80?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=none#${user}-VLESS-XHTTP-HTTP"
+            LINK_WS_TLS="vless://${uid}@${host}:443?type=ws&path=%2F${proto}&security=tls&sni=${host}#${user}"
+            LINK_WS_HTTP="vless://${uid}@${host}:80?type=ws&path=%2F${proto}&security=none#${user}"
+            LINK_GRPC="vless://${uid}@${host}:443?type=grpc&serviceName=${p_grpc}&mode=gun&security=tls&sni=${host}#${user}"
+            LINK_HU_TLS="vless://${uid}@${host}:443?type=httpupgrade&path=%2F${proto}-hu&security=tls&sni=${host}#${user}"
+            LINK_HU_HTTP="vless://${uid}@${host}:80?type=httpupgrade&path=%2F${proto}-hu&security=none#${user}"
+            LINK_XHTTP_TLS="vless://${uid}@${host}:443?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=tls&sni=${host}#${user}"
+            LINK_XHTTP_HTTP="vless://${uid}@${host}:80?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=none#${user}"
             ;;
         trojan)
-            LINK_WS_TLS="trojan://${uid}@${host}:443?type=ws&path=%2F${proto}&security=tls&sni=${host}#${user}-Trojan-WS-TLS"
-            LINK_WS_HTTP="trojan://${uid}@${host}:80?type=ws&path=%2F${proto}&security=none#${user}-Trojan-WS-HTTP"
-            LINK_GRPC="trojan://${uid}@${host}:443?type=grpc&serviceName=${p_grpc}&mode=gun&security=tls&sni=${host}#${user}-Trojan-gRPC"
-            LINK_HU_TLS="trojan://${uid}@${host}:443?type=httpupgrade&path=%2F${proto}-hu&security=tls&sni=${host}#${user}-Trojan-HU-TLS"
-            LINK_HU_HTTP="trojan://${uid}@${host}:80?type=httpupgrade&path=%2F${proto}-hu&security=none#${user}-Trojan-HU-HTTP"
-            LINK_XHTTP_TLS="trojan://${uid}@${host}:443?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=tls&sni=${host}#${user}-Trojan-XHTTP-TLS"
-            LINK_XHTTP_HTTP="trojan://${uid}@${host}:80?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=none#${user}-Trojan-XHTTP-HTTP"
+            LINK_WS_TLS="trojan://${uid}@${host}:443?type=ws&path=%2F${proto}&security=tls&sni=${host}#${user}"
+            LINK_WS_HTTP="trojan://${uid}@${host}:80?type=ws&path=%2F${proto}&security=none#${user}"
+            LINK_GRPC="trojan://${uid}@${host}:443?type=grpc&serviceName=${p_grpc}&mode=gun&security=tls&sni=${host}#${user}"
+            LINK_HU_TLS="trojan://${uid}@${host}:443?type=httpupgrade&path=%2F${proto}-hu&security=tls&sni=${host}#${user}"
+            LINK_HU_HTTP="trojan://${uid}@${host}:80?type=httpupgrade&path=%2F${proto}-hu&security=none#${user}"
+            LINK_XHTTP_TLS="trojan://${uid}@${host}:443?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=tls&sni=${host}#${user}"
+            LINK_XHTTP_HTTP="trojan://${uid}@${host}:80?type=xhttp&path=%2F${proto}-xhttp&mode=auto&security=none#${user}"
             ;;
         vmess)
-            LINK_WS_TLS=$(vmess_b64 "${user}-VMess-WS-TLS" "$host" "443" "$uid" "ws" "$p_ws" "tls")
-            LINK_WS_HTTP=$(vmess_b64 "${user}-VMess-WS-HTTP" "$host" "80" "$uid" "ws" "$p_ws" "")
-            LINK_GRPC=$(vmess_b64 "${user}-VMess-gRPC" "$host" "443" "$uid" "grpc" "$p_grpc" "tls")
-            LINK_HU_TLS=$(vmess_b64 "${user}-VMess-HU-TLS" "$host" "443" "$uid" "httpupgrade" "$p_hu" "tls")
-            LINK_HU_HTTP=$(vmess_b64 "${user}-VMess-HU-HTTP" "$host" "80" "$uid" "httpupgrade" "$p_hu" "")
-            LINK_XHTTP_TLS=$(vmess_b64 "${user}-VMess-XHTTP-TLS" "$host" "443" "$uid" "xhttp" "$p_xhttp" "tls")
-            LINK_XHTTP_HTTP=$(vmess_b64 "${user}-VMess-XHTTP-HTTP" "$host" "80" "$uid" "xhttp" "$p_xhttp" "")
+            LINK_WS_TLS=$(vmess_b64 "${user}" "$host" "443" "$uid" "ws" "$p_ws" "tls")
+            LINK_WS_HTTP=$(vmess_b64 "${user}" "$host" "80" "$uid" "ws" "$p_ws" "")
+            LINK_GRPC=$(vmess_b64 "${user}" "$host" "443" "$uid" "grpc" "$p_grpc" "tls")
+            LINK_HU_TLS=$(vmess_b64 "${user}" "$host" "443" "$uid" "httpupgrade" "$p_hu" "tls")
+            LINK_HU_HTTP=$(vmess_b64 "${user}" "$host" "80" "$uid" "httpupgrade" "$p_hu" "")
+            LINK_XHTTP_TLS=$(vmess_b64 "${user}" "$host" "443" "$uid" "xhttp" "$p_xhttp" "tls")
+            LINK_XHTTP_HTTP=$(vmess_b64 "${user}" "$host" "80" "$uid" "xhttp" "$p_xhttp" "")
             ;;
     esac
 }
 
 print_ss_block() {
     local user="$1" pass="$2" host="$3" lip_lbl="$4" q_lbl="$5" dur="$6" exp_str="$7" st="$8"
-    local b64 sname="${SCRIPT_NAME:-$CLIENT_NAME}" ftr fpad
+    local b64 sname="${SCRIPT_NAME:-$CLIENT_NAME}"
+    local dbl="════════════════════════════════════════════════"
+    local sgl="────────────────────────────────────────────────"
+    local hdr="[ XRAY SHADOWSOCKS ]" ftr="SCRIPT BY ${sname}" hpad fpad
     b64=$(printf '%s' "${SS_METHOD}:${pass}" | base64 -w 0)
-    ftr="SCRIPT BY ${sname}"
-    fpad=$(( (58 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
-    echo "══════════════════════════════════════════════════════════"
-    echo "  DETAIL AKUN XRAY (SHADOWSOCKS)"
-    echo "══════════════════════════════════════════════════════════"
-    echo "  Username    : ${user}  [${st}]"
-    echo "  Host/Domain : ${host}"
-    echo "  Port Non-WS : 8388 (TCP/UDP)"
-    echo "  Path WS     : /ss-ws (80/443)"
-    echo "  Service gRPC: ss-grpc (443)"
-    echo "  Method      : ${SS_METHOD}"
-    echo "  Password    : ${pass}"
-    echo "  Limit IP    : ${lip_lbl} | Kuota: ${q_lbl}"
-    echo "  Durasi      : ${dur} | Exp: ${exp_str}"
-    echo "──────────────────────────────────────────────────────────"
-    printf "  [Shadowsocks WS TLS 443]\n  ss://%s@%s:443?plugin=v2ray-plugin%%3Btls%%3Bmux%%3D0%%3Bmode%%3Dwebsocket%%3Bpath%%3D%%2Fss-ws%%3Bhost%%3D%s#%s-SS-WS-TLS\n" "$b64" "$host" "$host" "$user"
-    printf "  [Shadowsocks WS Non-TLS 80]\n  ss://%s@%s:80?plugin=v2ray-plugin%%3Bmux%%3D0%%3Bmode%%3Dwebsocket%%3Bpath%%3D%%2Fss-ws%%3Bhost%%3D%s#%s-SS-WS-HTTP\n" "$b64" "$host" "$host" "$user"
-    printf "  [Shadowsocks gRPC TLS 443]\n  ss://%s@%s:443?plugin=xray-plugin%%3Btls%%3Bmux%%3D0%%3Bmode%%3Dgrpc%%3BserviceName%%3Dss-grpc%%3Bhost%%3D%s#%s-SS-gRPC\n" "$b64" "$host" "$host" "$user"
-    printf "  [Shadowsocks Non-WS 8388]\n  ss://%s@%s:8388#%s-Shadowsocks\n" "$b64" "$host" "$user"
-    echo "══════════════════════════════════════════════════════════"
-    printf "%*s%s\n" "$fpad" "" "$ftr"
-    echo "══════════════════════════════════════════════════════════"
+    hpad=$(( (48 - ${#hdr}) / 2 )); (( hpad < 0 )) && hpad=0
+    fpad=$(( (48 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
+    echo " ${dbl}"
+    printf " %*s%s\n" "$hpad" "" "$hdr"
+    echo " ${dbl}"
+    echo " Username   : ${user}"
+    echo " Status     : ${st}"
+    echo " Domain     : ${host}"
+    echo " Method     : ${SS_METHOD}"
+    echo " Password   : ${pass}"
+    echo " Limit IP   : ${lip_lbl}"
+    echo " Quota      : ${q_lbl}"
+    echo " Expired    : ${dur} (${exp_str})"
+    echo " ${sgl}"
+    echo " Port TLS   : 443"
+    echo " Port NTLS  : 80"
+    echo " Port NonWS : 8388 (TCP/UDP)"
+    echo " Path WS    : /ss-ws"
+    echo " Path gRPC  : ss-grpc"
+    echo " ${sgl}"
+    printf " Link WS TLS :\n ss://%s@%s:443?plugin=v2ray-plugin%%3Btls%%3Bmux%%3D0%%3Bmode%%3Dwebsocket%%3Bpath%%3D%%2Fss-ws%%3Bhost%%3D%s#%s\n\n" "$b64" "$host" "$host" "$user"
+    printf " Link WS NTLS :\n ss://%s@%s:80?plugin=v2ray-plugin%%3Bmux%%3D0%%3Bmode%%3Dwebsocket%%3Bpath%%3D%%2Fss-ws%%3Bhost%%3D%s#%s\n\n" "$b64" "$host" "$host" "$user"
+    printf " Link gRPC :\n ss://%s@%s:443?plugin=xray-plugin%%3Btls%%3Bmux%%3D0%%3Bmode%%3Dgrpc%%3BserviceName%%3Dss-grpc%%3Bhost%%3D%s#%s\n\n" "$b64" "$host" "$host" "$user"
+    printf " Link Non-WS (8388) :\n ss://%s@%s:8388#%s\n" "$b64" "$host" "$user"
+    echo " ${dbl}"
+    printf " %*s%s\n" "$fpad" "" "$ftr"
+    echo " ${dbl}"
 }
 
 print_account_block() {
     local proto="$1" user="$2" uid="$3" host="$4" lip_lbl="$5" q_lbl="$6" dur_label="$7" exp_str="$8" st="$9"
-    local sname="${SCRIPT_NAME:-$CLIENT_NAME}" ftr fpad
+    local sname="${SCRIPT_NAME:-$CLIENT_NAME}"
+    local dbl="════════════════════════════════════════════════"
+    local sgl="────────────────────────────────────────────────"
+    local hdr="[ XRAY ${proto^^} ]" ftr="SCRIPT BY ${sname}" hpad fpad id_lbl="UUID"
     if [[ "$proto" == "shadowsocks" ]]; then
         print_ss_block "$user" "$uid" "$host" "$lip_lbl" "$q_lbl" "$dur_label" "$exp_str" "$st"; return
     fi
-    ftr="SCRIPT BY ${sname}"
-    fpad=$(( (58 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
+    [[ "$proto" == "trojan" ]] && id_lbl="Password"
+    hpad=$(( (48 - ${#hdr}) / 2 )); (( hpad < 0 )) && hpad=0
+    fpad=$(( (48 - ${#ftr}) / 2 )); (( fpad < 0 )) && fpad=0
     build_links "$proto" "$user" "$uid" "$host"
-    echo "══════════════════════════════════════════════════════════"
-    echo "  DETAIL AKUN XRAY (${proto^^})"
-    echo "══════════════════════════════════════════════════════════"
-    echo "  Username    : ${user}  [${st}]"
-    echo "  Host/Domain : ${host}"
-    echo "  UUID / Pass : ${uid}"
-    echo "  Path WS     : /${proto} (80/443)"
-    echo "  Service gRPC: ${proto}-grpc (443)"
-    echo "  Path HU     : /${proto}-hu (80/443)"
-    echo "  Path XHTTP  : /${proto}-xhttp (80/443)"
-    echo "  Limit IP    : ${lip_lbl} | Kuota: ${q_lbl}"
-    echo "  Durasi      : ${dur_label} | Exp: ${exp_str}"
-    echo "──────────────────────────────────────────────────────────"
-    printf "  [WS TLS 443]\n  %s\n" "$LINK_WS_TLS"
-    printf "  [WS HTTP 80]\n  %s\n" "$LINK_WS_HTTP"
-    printf "  [gRPC TLS 443]\n  %s\n" "$LINK_GRPC"
-    printf "  [HTTPUpgrade TLS 443]\n  %s\n" "$LINK_HU_TLS"
-    printf "  [HTTPUpgrade HTTP 80]\n  %s\n" "$LINK_HU_HTTP"
-    printf "  [XHTTP TLS 443]\n  %s\n" "$LINK_XHTTP_TLS"
-    printf "  [XHTTP HTTP 80]\n  %s\n" "$LINK_XHTTP_HTTP"
-    echo "══════════════════════════════════════════════════════════"
-    printf "%*s%s\n" "$fpad" "" "$ftr"
-    echo "══════════════════════════════════════════════════════════"
+    echo " ${dbl}"
+    printf " %*s%s\n" "$hpad" "" "$hdr"
+    echo " ${dbl}"
+    echo " Username   : ${user}"
+    echo " Status     : ${st}"
+    echo " Domain     : ${host}"
+    printf " %-10s : %s\n" "$id_lbl" "$uid"
+    echo " Limit IP   : ${lip_lbl}"
+    echo " Quota      : ${q_lbl}"
+    echo " Expired    : ${dur_label} (${exp_str})"
+    echo " ${sgl}"
+    echo " Port TLS   : 443"
+    echo " Port NTLS  : 80"
+    echo " Path WS    : /${proto}"
+    echo " Path gRPC  : ${proto}-grpc"
+    echo " Path HU    : /${proto}-hu"
+    echo " Path XHTTP : /${proto}-xhttp"
+    echo " ${sgl}"
+    printf " Link WS TLS :\n %s\n\n" "$LINK_WS_TLS"
+    printf " Link WS NTLS :\n %s\n\n" "$LINK_WS_HTTP"
+    printf " Link gRPC :\n %s\n\n" "$LINK_GRPC"
+    printf " Link HU TLS :\n %s\n\n" "$LINK_HU_TLS"
+    printf " Link HU NTLS :\n %s\n\n" "$LINK_HU_HTTP"
+    printf " Link XHTTP TLS :\n %s\n\n" "$LINK_XHTTP_TLS"
+    printf " Link XHTTP NTLS :\n %s\n" "$LINK_XHTTP_HTTP"
+    echo " ${dbl}"
+    printf " %*s%s\n" "$fpad" "" "$ftr"
+    echo " ${dbl}"
 }
 
 # ------------------------------------------------------------ USAGE & LOGIN
@@ -391,7 +408,7 @@ cmd_check_users() {
 
 # ------------------------------------------------------------ AKUN
 cmd_add() {
-    local proto="$1" user="$2" val="$3" unit="$4" limit_ip="${5:-0}" quota_gb="${6:-0}"
+    local proto="$1" user="$2" val="$3" unit="$4" limit_ip="${5:-0}" quota_gb="${6:-0}" custom_uid="${7:-}"
     valid_proto "$proto"
     [[ ! "$user" =~ ^[a-zA-Z0-9_-]+$ ]] && { echo "Username hanya boleh huruf, angka, _ dan -"; exit 1; }
     [[ ! "$val" =~ ^[0-9]+$ || "$val" -le 0 ]] && { echo "Durasi harus angka positif"; exit 1; }
@@ -402,8 +419,28 @@ cmd_add() {
     local now exp uid host exp_str dur_label lip_lbl q_lbl
     now=$(date +%s)
     if [[ "$unit" == "m" ]]; then exp=$((now + val * 60)); else exp=$((now + val * 86400)); fi
-    if [[ "$proto" == "shadowsocks" ]]; then uid=$(tr -d '-' < /proc/sys/kernel/random/uuid); uid="${uid:0:16}"
-    else uid=$(xray uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid); fi
+
+    custom_uid="${custom_uid#"${custom_uid%%[![:space:]]*}"}"
+    custom_uid="${custom_uid%"${custom_uid##*[![:space:]]}"}"
+    if [[ -n "$custom_uid" ]]; then
+        if [[ ! "$custom_uid" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo "UUID/Password custom hanya boleh huruf, angka, _ dan -"
+            exit 1
+        fi
+        if [[ "$proto" == "vless" || "$proto" == "vmess" ]]; then
+            if [[ ! "$custom_uid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] && (( ${#custom_uid} > 30 )); then
+                echo "Custom UUID untuk ${proto^^} maksimal 30 karakter (atau format UUID 36 karakter)."
+                exit 1
+            fi
+        elif (( ${#custom_uid} > 64 )); then
+            echo "Custom Password untuk ${proto^^} maksimal 64 karakter."
+            exit 1
+        fi
+        uid="$custom_uid"
+    else
+        if [[ "$proto" == "shadowsocks" ]]; then uid=$(tr -d '-' < /proc/sys/kernel/random/uuid); uid="${uid:0:16}"
+        else uid=$(xray uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid); fi
+    fi
 
     add_to_config "$proto" "$user" "$uid"
     echo 0 > "${USAGE_DIR}/$(ukey "$proto" "$user").bytes"
@@ -627,8 +664,8 @@ cmd_debug() {
 
 case "${1:-}" in
     debug)      cmd_debug ;;
-    add)        [[ $# -lt 5 || $# -gt 7 ]] && { echo "Usage: xray-mgr add <proto> <user> <val> <d|m> [limit_ip] [quota_gb]"; exit 1; }
-                cmd_add "$2" "$3" "$4" "$5" "${6:-0}" "${7:-0}" ;;
+    add)        [[ $# -lt 5 || $# -gt 8 ]] && { echo "Usage: xray-mgr add <proto> <user> <val> <d|m> [limit_ip] [quota_gb] [custom_uuid]"; exit 1; }
+                cmd_add "$2" "$3" "$4" "$5" "${6:-0}" "${7:-0}" "${8:-}" ;;
     del)        [[ $# -ne 3 ]] && { echo "Usage: xray-mgr del <proto> <user>"; exit 1; }; cmd_del "$2" "$3" ;;
     lock)       [[ $# -lt 3 || $# -gt 5 ]] && { echo "Usage: xray-mgr lock <proto> <user> [status] [lock_until]"; exit 1; }
                 cmd_lock "$2" "$3" "${4:-LOCKED}" "${5:-0}" ;;

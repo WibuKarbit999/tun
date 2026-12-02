@@ -730,12 +730,13 @@ menu_xray() {
                 echo -e "${YL}Info: lewat Limit IP akun => $([[ $AUTO_KILL_LOCK -eq 1 ]] && echo "di-lock ${LOCK_HOURS} jam (auto buka)" || echo "koneksi di-kick (Auto Lock OFF)").${NC}"
                 echo -e "${YL}      Kuota habis => akun tetap konek tapi internet diblokir.${NC}"
                 ask_proto || { pause_enter; continue; }
-                read -rp "Username                 : " XUSER
-                read -rp "Masa Aktif (hari)        : " XDAYS
-                read -rp "Limit IP (0=unlimited)   : " LIP
-                read -rp "Limit Kuota GB (0=unl)   : " QGB
+                read -rp "Username                     : " XUSER
+                read -rp "Custom UUID/Pass (Enter=acak): " XUID
+                read -rp "Masa Aktif (hari)            : " XDAYS
+                read -rp "Limit IP (0=unlimited)       : " LIP
+                read -rp "Limit Kuota GB (0=unl)       : " QGB
                 clear
-                /usr/local/bin/xray-mgr add "$XPROTO" "$XUSER" "${XDAYS:-30}" d "${LIP:-0}" "${QGB:-0}"
+                /usr/local/bin/xray-mgr add "$XPROTO" "$XUSER" "${XDAYS:-30}" d "${LIP:-0}" "${QGB:-0}" "${XUID:-}"
                 pause_enter
                 ;;
             4)
@@ -1039,13 +1040,11 @@ menu_script_name() {
 }
 
 menu_status_detail() {
-    local bar="════════════════════════════════════════════════"
-    local top="┌──────────────────────────────────────────────┐"
-    local bot="└──────────────────────────────────────────────┘"
     local xray_cfg="${XRAY_CFG:-/usr/local/etc/xray/config.json}"
     local hap_cfg="${HAPROXY_CFG:-/etc/haproxy/haproxy.cfg}"
-    local script_label="${SCRIPT_NAME:-${CLIENT_NAME:-wibukarbit}}"
-    local xray_tags=""
+    local ver script_hdr xray_tags=""
+    ver=$(cat /etc/tunnel/versi 2>/dev/null || echo "1.0.0")
+    script_hdr=$(ui_trunc "${SCRIPT_NAME:-${CLIENT_NAME:-wibukarbit}}" 24)
     [[ -f "$xray_cfg" ]] && xray_tags=$(jq -r '(.inbounds // [])[]?.tag // empty' "$xray_cfg" 2>/dev/null || true)
 
     local -A _svc_up=()
@@ -1070,18 +1069,42 @@ menu_status_detail() {
     _hap_has() {
         [[ -f "$hap_cfg" ]] && grep -q "$1" "$hap_cfg" 2>/dev/null
     }
-    _center48() {
-        local txt="$1" col="${2:-$TH}" pad
-        pad=$(( (48 - ${#txt}) / 2 )); [[ $pad -lt 0 ]] && pad=0
-        printf "%b%*s%s%b\n" "$col" "$pad" "" "$txt" "$NC"
-    }
-    _row() {
-        local label="$1" ok="$2"
-        if [[ "$ok" -eq 1 ]]; then
-            printf "%b│%b %b%-34s%b = %b[ON]%b    %b│%b\n" "$TH2" "$NC" "$WH" "$label" "$NC" "$GR" "$NC" "$TH2" "$NC"
-        else
-            printf "%b│%b %b%-34s%b = %b[OFF]%b   %b│%b\n" "$TH2" "$NC" "$WH" "$label" "$NC" "$RD" "$NC" "$TH2" "$NC"
+    _badge_col() {
+        local on="$1" all="$2"
+        if (( on == all )); then printf '%s' "$GR"
+        elif (( on > 0 )); then printf '%s' "$YL"
+        else printf '%s' "$RD"
         fi
+    }
+    _svc_row() {
+        local name="$1" info="$2" ok="$3" st
+        name=$(ui_trunc "$name" 24)
+        info=$(ui_trunc "$info" 23)
+        if [[ "$ok" -eq 1 ]]; then
+            st="${GR}● ON ${NC}"
+        else
+            st="${RD}○ OFF${NC}"
+        fi
+        printf "%b│%b  %b%-24s%b  %b%-23s%b  %b  %b│%b\n" \
+            "$TH2" "$NC" "$WH" "$name" "$NC" "$DIM" "$info" "$NC" "$st" "$TH2" "$NC"
+    }
+    _dot_cell() {
+        local lbl="$1" ok="$2"
+        if [[ "$ok" -eq 1 ]]; then
+            printf "%b●%b %b%-10s%b" "$GR" "$NC" "$WH" "$lbl" "$NC"
+        else
+            printf "%b○%b %b%-10s%b" "$RD" "$NC" "$DIM" "$lbl" "$NC"
+        fi
+    }
+    _dots3_row() {
+        local name="$1" l1="$2" o1="$3" l2="$4" o2="$5" l3="$6" o3="$7"
+        name=$(ui_trunc "$name" 16)
+        printf "%b│%b  %b%-16s%b  %s%s%s    %b│%b\n" \
+            "$TH2" "$NC" "$WH" "$name" "$NC" \
+            "$(_dot_cell "$l1" "$o1")" \
+            "$(_dot_cell "$l2" "$o2")" \
+            "$(_dot_cell "$l3" "$o3")" \
+            "$TH2" "$NC"
     }
 
     local s_ssh=0 s_udp=0 s_ovpn_ssl=0 s_ovpn_ws=0 s_ovpn_udp=0 s_ovpn_tcp=0
@@ -1129,42 +1152,50 @@ menu_status_detail() {
         _xray_tag "shadowsocks" && s_ss_nws=1
     fi
 
+    local c_core=$(( s_ssh + s_udp + s_wsepro + s_ohp_ssh + s_ohp_ovpn + s_bad71 + s_bad72 + s_bad73 + s_hap + s_nginx + s_cron ))
+    local c_ovpn=$(( s_ovpn_udp + s_ovpn_tcp + s_ovpn_ssl + s_ovpn_ws ))
+    local c_xray=$(( s_vm_tls + s_vm_ntls + s_vm_grpc + s_vl_tls + s_vl_ntls + s_vl_grpc + s_tr_ws + s_tr_nws + s_tr_grpc + s_ss_ws + s_ss_nws + s_ss_grpc ))
+    local c_tot=$(( c_core + c_ovpn + c_xray ))
+
+    local b_tot="${c_tot}/27 ON" b_core="${c_core}/11 ON" b_ovpn="${c_ovpn}/4 ON" b_xray="${c_xray}/12 ON"
+    local col_tot col_core col_ovpn col_xray hdr_vlen ftr_vlen
+    col_tot=$(_badge_col "$c_tot" 27)
+    col_core=$(_badge_col "$c_core" 11)
+    col_ovpn=$(_badge_col "$c_ovpn" 4)
+    col_xray=$(_badge_col "$c_xray" 12)
+    hdr_vlen=$(( 28 + ${#b_tot} ))
+    ftr_vlen=$(( ${#script_hdr} + ${#ver} + 22 ))
+
     clear
-    echo -e "${TH}${bar}${NC}"
-    _center48 "[ SHOW ALL SERVICE SYSTEM ]" "$TH"
-    echo -e "${TH}${bar}${NC}"
-    echo -e "${TH2}${top}${NC}"
-    _row "Service SSH / TUN"                "$s_ssh"
-    _row "Service SSH UDP"                  "$s_udp"
-    _row "Service OpenVPN SSL"              "$s_ovpn_ssl"
-    _row "Service OpenVPN WS-SSL"           "$s_ovpn_ws"
-    _row "Service OpenVPN UDP"              "$s_ovpn_udp"
-    _row "Service OpenVPN TCP"              "$s_ovpn_tcp"
-    _row "Service OHP SSH"                  "$s_ohp_ssh"
-    _row "Service OHP OpenVPN"              "$s_ohp_ovpn"
-    _row "Service WS ePRO"                  "$s_wsepro"
-    _row "Service BadVPN 7100"              "$s_bad71"
-    _row "Service BadVPN 7200"              "$s_bad72"
-    _row "Service BadVPN 7300"              "$s_bad73"
-    _row "Service Haproxy"                  "$s_hap"
-    _row "Service Crons"                    "$s_cron"
-    _row "Service Nginx Webserver"          "$s_nginx"
-    _row "Service Xray Vmess WS TLS"        "$s_vm_tls"
-    _row "Service Xray Vmess WS Non TLS"    "$s_vm_ntls"
-    _row "Service Xray Vmess gRPC"          "$s_vm_grpc"
-    _row "Service Xray Vless WS TLS"        "$s_vl_tls"
-    _row "Service Xray Vless WS Non TLS"    "$s_vl_ntls"
-    _row "Service Xray Vless gRPC"          "$s_vl_grpc"
-    _row "Service Xray Trojan WS"           "$s_tr_ws"
-    _row "Service Xray Trojan Non WS"       "$s_tr_nws"
-    _row "Service Xray Trojan gRPC"         "$s_tr_grpc"
-    _row "Service Xray Shadowsocks WS"      "$s_ss_ws"
-    _row "Service Xray Shadowsocks Non WS"  "$s_ss_nws"
-    _row "Service Xray Shadowsocks gRPC"    "$s_ss_grpc"
-    echo -e "${TH2}${bot}${NC}"
-    echo -e "${TH}${bar}${NC}"
-    _center48 "SCRIPT BY ${script_label}" "$TH"
-    echo -e "${TH}${bar}${NC}"
+    ui_box_top
+    ui_row_center "$hdr_vlen" "${TH}RUNNING SERVICE MONITOR${NC}  ${DIM}•${NC}  ${col_tot}${b_tot}${NC}"
+
+    ui_section "SSH, OHP & CORE" "${#b_core}" "${col_core}${b_core}${NC}"
+    _svc_row "SSH / TUN (OpenSSH)"   "22, 109, 143, 442" "$s_ssh"
+    _svc_row "SSH UDP Custom"        "36712/UDP"         "$s_udp"
+    _svc_row "SSH WebSocket (ePRO)"  "80, 443, 2082"     "$s_wsepro"
+    _svc_row "OHP OpenSSH"           "8181 -> 22"        "$s_ohp_ssh"
+    _svc_row "OHP OpenVPN"           "8383 -> 1194"      "$s_ohp_ovpn"
+    _dots3_row "BadVPN UDPGW"        "7100" "$s_bad71" "7200" "$s_bad72" "7300" "$s_bad73"
+    _svc_row "HAProxy Load Balancer" "443, 990"          "$s_hap"
+    _svc_row "Nginx Webserver"       "80, 8443, 8444"    "$s_nginx"
+    _svc_row "Cron Scheduler"        "system cron"       "$s_cron"
+
+    ui_section "OPENVPN PROTOCOLS" "${#b_ovpn}" "${col_ovpn}${b_ovpn}${NC}"
+    _svc_row "OpenVPN UDP"           "1194/UDP"          "$s_ovpn_udp"
+    _svc_row "OpenVPN TCP"           "1194/TCP"          "$s_ovpn_tcp"
+    _svc_row "OpenVPN SSL"           "990/TLS (HAProxy)" "$s_ovpn_ssl"
+    _svc_row "OpenVPN WS-SSL"        "443 /ovpn (2083)"  "$s_ovpn_ws"
+
+    ui_section "XRAY CORE PROTOCOLS" "${#b_xray}" "${col_xray}${b_xray}${NC}"
+    _dots3_row "VMess"       "WS-TLS" "$s_vm_tls" "WS-NTLS" "$s_vm_ntls" "gRPC" "$s_vm_grpc"
+    _dots3_row "VLESS"       "WS-TLS" "$s_vl_tls" "WS-NTLS" "$s_vl_ntls" "gRPC" "$s_vl_grpc"
+    _dots3_row "Trojan"      "WS"     "$s_tr_ws"  "Non-WS"  "$s_tr_nws"  "gRPC" "$s_tr_grpc"
+    _dots3_row "Shadowsocks" "WS"     "$s_ss_ws"  "Non-WS"  "$s_ss_nws"  "gRPC" "$s_ss_grpc"
+
+    ui_box_mid
+    ui_row_center "$ftr_vlen" "${TH}${script_hdr}${NC}  ${DIM}•${NC}  ${DIM}v${ver}${NC}  ${DIM}•${NC}  ${GR}●${NC} ${DIM}ON${NC}  ${RD}○${NC} ${DIM}OFF${NC}"
+    ui_box_bot
     pause_enter
 }
 
@@ -1946,18 +1977,20 @@ feature_info_ports() {
     clear
     ui_box_top
     ui_row_center 17 "${TH}INFO SERVICE PORT${NC}"
-    ui_section "SSH & VPN"
-    ui_info_row "OpenSSH" "22, 109, 143, 442"             "$WH"
-    ui_info_row "SSH WS"  "80 (HTTP), 2082 (internal)"    "$WH"
-    ui_info_row "SSH TLS" "443 (HAProxy Direct & WS TLS)" "$WH"
-    ui_info_row "BadVPN"  "7100, 7200, 7300 (UDPGW)"      "$WH"
-    ui_info_row "OpenVPN" "1194 (UDP PAM)"                "$WH"
+    ui_section "SSH, OHP & VPN"
+    ui_info_row "OpenSSH" "22, 109, 143, 442"                  "$WH"
+    ui_info_row "SSH WS"  "80 (HTTP), 2082 (internal)"         "$WH"
+    ui_info_row "SSH TLS" "443 (HAProxy Direct & WS TLS)"      "$WH"
+    ui_info_row "SSH UDP" "36712 (UDP Custom)"                 "$WH"
+    ui_info_row "OHP"     "8181 (SSH), 8383 (OpenVPN TCP)"     "$WH"
+    ui_info_row "BadVPN"  "7100, 7200, 7300 (UDPGW)"           "$WH"
+    ui_info_row "OpenVPN" "1194 UDP/TCP, 990 SSL, 443 /ovpn"   "$WH"
     ui_section "XRAY CORE"
-    ui_info_row "WS"      "80, 443 (/vless, /vmess, /trojan)" "$WH"
-    ui_info_row "gRPC"    "443 H2 (vless/vmess/trojan-grpc)"  "$WH"
-    ui_info_row "HTTPUp"  "80, 443 (/*-hu)"                   "$WH"
-    ui_info_row "XHTTP"   "80, 443 (/*-xhttp)"                "$WH"
-    ui_info_row "SS"      "8388 TCP/UDP (chacha20-poly1305)"  "$WH"
+    ui_info_row "WS"      "80, 443 (/vless, /vmess, /trojan, /ss-ws)" "$WH"
+    ui_info_row "gRPC"    "443 H2 (vless/vmess/trojan/ss-grpc)"       "$WH"
+    ui_info_row "HTTPUp"  "80, 443 (/*-hu)"                    "$WH"
+    ui_info_row "XHTTP"   "80, 443 (/*-xhttp)"                 "$WH"
+    ui_info_row "SS"      "8388 Non-WS, /ss-ws, ss-grpc"       "$WH"
     ui_box_bot
     pause_enter
 }
