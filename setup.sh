@@ -41,8 +41,30 @@ export OS_ID OS_VERSION OS_MAJOR OS_PRETTY
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_LOG="/var/log/tunnel-install.log"
+: > "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/tunnel-install.log"
+exec > >(tee -a "$INSTALL_LOG") 2>&1
+
+SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 CLONED_TMP=0
+on_exit() {
+    local rc=$?
+    [[ "$CLONED_TMP" -eq 1 && -d "${REPO_DIR:-}" ]] && rm -rf "$REPO_DIR" 2>/dev/null || true
+    if [[ $rc -eq 0 && "$CLONED_TMP" -eq 1 && "$(basename "$SCRIPT_PATH")" == "handler-install.sh" && -f "$SCRIPT_PATH" ]]; then
+        rm -f "$SCRIPT_PATH" 2>/dev/null || true
+    fi
+    if [[ $rc -ne 0 ]]; then
+        echo ""
+        echo -e "${RED}[!] Instalasi gagal (exit code ${rc}). Cek log: ${INSTALL_LOG}${NC}"
+    fi
+    if [[ -n "${STY:-}" && -t 0 ]]; then
+        echo ""
+        read -rp "Tekan Enter untuk menutup screen..." _ || true
+    fi
+}
+trap on_exit EXIT
+
 if [[ -f "${SCRIPT_DIR}/install/system.sh" ]]; then
     export REPO_DIR="$SCRIPT_DIR"
 else
@@ -55,10 +77,6 @@ else
         git curl ca-certificates iproute2 >/dev/null 2>&1
     git clone --depth 1 https://github.com/WibuKarbit999/tun.git "$REPO_DIR"
 fi
-cleanup_tmp_repo() {
-    [[ "$CLONED_TMP" -eq 1 && -d "$REPO_DIR" ]] && rm -rf "$REPO_DIR" 2>/dev/null || true
-}
-trap cleanup_tmp_repo EXIT
 
 export MY_IP
 MY_IP=$(curl -s4 --max-time 5 icanhazip.com 2>/dev/null || curl -s4 --max-time 5 ifconfig.me 2>/dev/null || ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1 || true)

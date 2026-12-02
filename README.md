@@ -76,7 +76,7 @@ Jalankan sebagai `root` (cukup install `wget` & `screen`; sisa paket akan otomat
 
 **Opsi 1 — 1 Perintah Langsung (otomatis masuk `screen`):**
 ```bash
-apt update -y && apt install -y wget screen && wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install bash -c "bash handler-install.sh; echo ''; read -rp 'Selesai. Tekan Enter untuk menutup screen...' _"
+apt update -y && apt install -y wget screen && wget --no-cache -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install ./handler-install.sh
 ```
 
 **Opsi 2 — Masuk `screen` dulu secara manual:**
@@ -85,7 +85,7 @@ apt update -y && apt install -y wget screen && screen -S install
 ```
 Lalu di dalam `screen`, jalankan:
 ```bash
-wget -O handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && bash handler-install.sh
+wget --no-cache -O handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && ./handler-install.sh
 ```
 
 Jika SSH terputus di tengah jalan, login ulang lalu sambung lagi ke proses instalasi dengan:

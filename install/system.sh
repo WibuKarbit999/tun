@@ -55,11 +55,11 @@ _ciph=$(filter_ssh_algos cipher "aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc")
 _mac=$(filter_ssh_algos mac "hmac-sha1,hmac-sha1-96")
 
 sed -i '/^\(KexAlgorithms\|HostKeyAlgorithms\|PubkeyAcceptedAlgorithms\|PubkeyAcceptedKeyTypes\|Ciphers\|MACs\) /d' /etc/ssh/sshd_config.d/99-tunnel.conf
-[[ -n "$_kex" ]]  && echo "KexAlgorithms +${_kex}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
-[[ -n "$_key" ]]  && echo "HostKeyAlgorithms +${_key}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
-[[ -n "$_key" ]]  && echo "PubkeyAcceptedAlgorithms +${_key}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
-[[ -n "$_ciph" ]] && echo "Ciphers +${_ciph}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
-[[ -n "$_mac" ]]  && echo "MACs +${_mac}" >> /etc/ssh/sshd_config.d/99-tunnel.conf
+if [[ -n "$_kex" ]];  then echo "KexAlgorithms +${_kex}" >> /etc/ssh/sshd_config.d/99-tunnel.conf; fi
+if [[ -n "$_key" ]];  then echo "HostKeyAlgorithms +${_key}" >> /etc/ssh/sshd_config.d/99-tunnel.conf; fi
+if [[ -n "$_key" ]];  then echo "PubkeyAcceptedAlgorithms +${_key}" >> /etc/ssh/sshd_config.d/99-tunnel.conf; fi
+if [[ -n "$_ciph" ]]; then echo "Ciphers +${_ciph}" >> /etc/ssh/sshd_config.d/99-tunnel.conf; fi
+if [[ -n "$_mac" ]];  then echo "MACs +${_mac}" >> /etc/ssh/sshd_config.d/99-tunnel.conf; fi
 
 # Kompatibilitas OpenSSH < 8.5 (Ubuntu 20.04 / Debian 11): PubkeyAcceptedAlgorithms -> PubkeyAcceptedKeyTypes
 if ! sshd -t >/dev/null 2>&1; then
