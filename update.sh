@@ -67,7 +67,8 @@ if [[ -f "$NGX_CFG" ]] && { ! grep -q 'location /ovpn' "$NGX_CFG" || ! grep -q '
     [[ -z "$CUR_DOMAIN" ]] && CUR_DOMAIN="yourdomain.com"
     cp "$NGX_CFG" "${NGX_CFG}.bak"
     sed "s/__DOMAIN__/${CUR_DOMAIN}/g" "$D/config/nginx-tunneling.conf" > "$NGX_CFG"
-    if ! nginx -t >/dev/null 2>&1 && nginx -t 2>&1 | grep -qi 'unknown directive "http2"'; then
+    NGX_ERR=$(nginx -t 2>&1 || true)
+    if grep -qi 'unknown directive "http2"' <<< "$NGX_ERR"; then
         sed -i 's|listen 127\.0\.0\.1:8444 proxy_protocol;|listen 127.0.0.1:8444 http2 proxy_protocol;|; /^[[:space:]]*http2 on;/d' "$NGX_CFG"
     fi
     if nginx -t >/dev/null 2>&1; then

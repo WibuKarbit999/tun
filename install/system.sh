@@ -67,7 +67,8 @@ if ! sshd -t >/dev/null 2>&1; then
 fi
 for _dir in PubkeyAcceptedAlgorithms PubkeyAcceptedKeyTypes HostKeyAlgorithms KexAlgorithms Ciphers MACs; do
     sshd -t >/dev/null 2>&1 && break
-    if sshd -t 2>&1 | grep -qi "$_dir"; then
+    _sshd_err=$(sshd -t 2>&1 || true)
+    if grep -qi "$_dir" <<< "$_sshd_err"; then
         sed -i "/^${_dir} /d" /etc/ssh/sshd_config.d/99-tunnel.conf
     fi
 done
