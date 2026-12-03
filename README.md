@@ -34,7 +34,7 @@ apt update -y && apt install -y wget screen && screen -S install
 ```
 Lalu di dalam sesi `screen`, jalankan:
 ```bash
-wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && bash ./handler-install.sh <namaClient> <yourdomain.com>
+wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && bash ./handler-install.sh 
 ```
 
 > *Parameter `<namaClient>` dan `<yourdomain.com>` bersifat **opsional**:*
