@@ -21,7 +21,34 @@ XRAYM=/usr/local/bin/xray-mgr
 
 mkdir -p "$USAGE_DIR"
 touch "$SSH_DB" "$XRAY_DB" "$LOG_FILE"
-log_event() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"; }
+log_event() {
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
+    case "$1" in
+        *"EXPIRED"*|*"IP LIMIT"*|*"LOCK_IP selesai"*)
+            [[ "$1" == *trial-* ]] && return 0
+            local ic="⚠️"
+            [[ "$1" == *"selesai"* ]] && ic="🔓"
+            [[ "$1" == *"EXPIRED"* ]] && ic="⌛"
+            [[ "$1" == *"IP LIMIT"* ]] && ic="🔒"
+            tg_send "${ic} <b>$(hostname)</b>
+$(printf '%s' "$1" | tg_html)" ;;
+    esac
+}
+
+# Notifikasi kuota habis sekali per kejadian (penanda dihapus saat kuota tersedia lagi)
+quota_notify() {   # key label used_bytes quota_gb
+    local mk="${USAGE_DIR}/qnotif_$1"
+    if quota_is_full "$3" "$4"; then
+        if [[ ! -f "$mk" ]]; then
+            : > "$mk"
+            log_event "QUOTA habis (internet diblokir): $2"
+            tg_send "📵 <b>Kuota habis</b> — $(printf '%s' "$2" | tg_html)
+Terpakai: $(fmt_used "$3") / ${4}GB (internet diblokir)"
+        fi
+    else
+        rm -f "$mk"
+    fi
+}
 
 NOW=$(date +%s)
 LOCK_SECS=$((LOCK_HOURS * 3600))
@@ -86,6 +113,11 @@ while IFS='|' read -r user _p exp lip qgb st lu; do
     fi
 done < <(cat "$SSH_DB")
 
+while IFS='|' read -r qu _p _e _l qg qs _x; do
+    [[ -z "$qu" || "${qg:-0}" -eq 0 || "${qs:-ACTIVE}" != "ACTIVE" ]] && continue
+    quota_notify "ssh_${qu}" "SSH ${qu}" "$(get_bytes "ssh_${qu}")" "$qg"
+done < <(cat "$SSH_DB")
+
 # ================================== XRAY ===================================
 if command -v xray >/dev/null 2>&1 && systemctl is-active xray >/dev/null 2>&1; then
     export XRAY_NO_RESTART=1
@@ -134,6 +166,11 @@ if command -v xray >/dev/null 2>&1 && systemctl is-active xray >/dev/null 2>&1; 
                 fi
             fi
         fi
+    done < <(cat "$XRAY_DB")
+
+    while IFS='|' read -r qp qu _i _e _l qg qs _x; do
+        [[ -z "$qp" || "${qg:-0}" -eq 0 || "${qs:-ACTIVE}" != "ACTIVE" ]] && continue
+        quota_notify "xray_${qp}_${qu}" "XRAY ${qp}_${qu}" "$(get_bytes "xray_${qp}_${qu}")" "$qg"
     done < <(cat "$XRAY_DB")
 
     # Blokir/unblokir internet akun yang kuotanya habis/ditambah

@@ -140,3 +140,19 @@ safe_write_json() {
     jq empty "$src" >/dev/null 2>&1 || return 1
     safe_write_file "$dst" "$src" "$mode"
 }
+
+# ---------------------------------------------------------------- TELEGRAM
+# tg_send "teks"  — kirim ke TG_CHAT_ID bila TG_ENABLED=1 (diam-diam gagal)
+TG_CONF="${TG_CONF:-/etc/tunnel/tg-bot.conf}"
+tg_send() {
+    local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    # shellcheck disable=SC1090
+    [[ -f "$TG_CONF" ]] && source "$TG_CONF"
+    [[ "${TG_ENABLED:-0}" -eq 1 && -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]] || return 0
+    local cid
+    for cid in ${TG_CHAT_ID//,/ }; do
+        curl -fsS --max-time 8 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            -d "chat_id=${cid}" -d "parse_mode=HTML" --data-urlencode "text=$1" >/dev/null 2>&1 || true
+    done
+}
+tg_html() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }

@@ -49,7 +49,7 @@ step_files() {
             echo "[+] diperbarui: ${dst}"
         fi
     done
-    chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
+    chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/tg-bot /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
     echo "[+] ${n} file diperbarui ke versi $(cat "$D/versi" 2>/dev/null || echo ?)"
     return 0
 }
@@ -211,6 +211,7 @@ CRON
     systemctl daemon-reload
     systemctl enable --now ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
     systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
+    if grep -q 'TG_ENABLED=1' /etc/tunnel/tg-bot.conf 2>/dev/null; then systemctl enable tg-bot >/dev/null 2>&1; systemctl restart tg-bot >/dev/null 2>&1 || true; fi
     [[ -f /etc/openvpn/tcp.conf ]] && systemctl enable --now openvpn@tcp >/dev/null 2>&1 || true
     [[ -f /etc/systemd/system/udp-custom.service ]] && systemctl enable --now udp-custom >/dev/null 2>&1 || true
     [[ -f /etc/systemd/system/slowdns.service ]] && systemctl enable --now slowdns >/dev/null 2>&1 || true
@@ -235,6 +236,8 @@ FILE_MAP=(
     "menu/xray-mgr|/usr/local/bin/xray-mgr"
     "menu/limit-guard|/usr/local/bin/limit-guard"
     "menu/tunnel-clean|/usr/local/bin/tunnel-clean"
+    "bot/tg-bot|/usr/local/bin/tg-bot"
+    "bot/tg-bot.service|/etc/systemd/system/tg-bot.service"
     "sshws/ssh-ws|/usr/local/bin/ssh-ws"
     "sshws/ovpn-ws|/usr/local/bin/ovpn-ws"
     "sshws/ohp-handler|/usr/local/bin/ohp-handler"

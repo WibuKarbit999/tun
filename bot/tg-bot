@@ -1,0 +1,1105 @@
+#!/usr/bin/env bash
+# =====================================================================
+# TG-BOT — bot Telegram interaktif (long polling, pure bash)
+# Hanya melayani TG_CHAT_ID yang diatur di /etc/tunnel/tg-bot.conf
+# =====================================================================
+set -uo pipefail
+# shellcheck disable=SC1090
+source "${TUNNEL_LIB:-/usr/local/lib/tunnel-lib}"
+# shellcheck disable=SC1090
+source "$TG_CONF" 2>/dev/null || { echo "Konfigurasi $TG_CONF belum ada"; exit 1; }
+[[ -n "${TG_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || { echo "Token/Chat ID kosong"; exit 1; }
+
+API="https://api.telegram.org/bot${TG_TOKEN}"
+SSHM=/usr/local/bin/ssh-mgr
+XRAYM=/usr/local/bin/xray-mgr
+OFFSET_FILE=/run/tg-bot.offset
+OFFSET=$(cat "$OFFSET_FILE" 2>/dev/null || echo 0)
+
+strip_ansi() { sed -r 's/\x1B\[[0-9;?]*[ -/]*[@-~]//g; s/\r//g'; }
+
+CUR_CHAT=""
+reply() {   # reply "teks" ke chat pengirim (<pre>, dipotong per 3800 karakter)
+    local text="$1" chunk
+    while [[ -n "$text" ]]; do
+        chunk="${text:0:3800}"; text="${text:3800}"
+        curl -fsS --max-time 15 -X POST "${API}/sendMessage" -d "chat_id=${CUR_CHAT}" \
+            -d parse_mode=HTML --data-urlencode "text=<pre>$(printf '%s' "$chunk" | tg_html)</pre>" >/dev/null 2>&1 || true
+    done
+}
+reply_plain() {   # kirim teks biasa (HTML ringan, tanpa <pre>, dipotong per 3800 karakter)
+    local text="$1" chunk
+    while [[ -n "$text" ]]; do
+        chunk="${text:0:3800}"; text="${text:3800}"
+        curl -fsS --max-time 15 -X POST "${API}/sendMessage" -d "chat_id=${CUR_CHAT}" \
+            -d parse_mode=HTML --data-urlencode "text=${chunk}" >/dev/null 2>&1 || true
+    done
+}
+run() { local out; out=$("$@" 2>&1 | strip_ansi); reply "${out:-(kosong)}"; }
+
+rand4() { tr -dc 'a-z0-9' </dev/urandom | head -c 4; }
+rand8() { tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 8; }
+num() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+
+HELP='BOT TELEGRAM TUNNEL
+
+SSH
+/ssh_create user pass hari [limitip] [kuotaGB]
+/ssh_trial [menit=60]
+/ssh_check          login & kuota semua user
+/ssh_list
+/ssh_detail user
+/ssh_lock user   /ssh_unlock user
+/ssh_renew user hari [kuotaGB]
+/ssh_ip user limitip
+/ssh_quota user gb|+gb
+/ssh_del user
+
+XRAY (proto: vmess|vless|trojan|shadowsocks)
+/xray_create proto user hari [limitip] [kuotaGB]
+/xray_trial proto [menit=60]
+/xray_check
+/xray_list [proto]
+/xray_detail proto user
+/xray_lock proto user   /xray_unlock proto user
+/xray_renew proto user hari [kuotaGB]
+/xray_ip proto user limitip
+/xray_quota proto user gb|+gb
+/xray_del proto user
+
+/menu     tampilkan tombol menu
+/cancel   batalkan input
+/status   status layanan
+/speedtest uji kecepatan server
+/other    backup, restore, restart, reboot
+/id       tampilkan chat id'
+
+
+# ----------------------------------------------------------- TOMBOL (inline keyboard)
+STATE_FILE() { echo "/run/tg-bot.state.${CUR_CHAT}"; }
+STATE_CLEAR() { rm -f "$(STATE_FILE)"; }
+STATE_TTL=60   # detik: input bertahap yang tidak dijawab dianggap batal
+state_expired() { local f; f="$(STATE_FILE)"; [[ -f "$f" ]] && (( $(date +%s) - $(stat -c %Y "$f") > STATE_TTL )); }
+# batalkan semua sesi yang kedaluwarsa & beri tahu pengguna
+expire_states() {
+    local f cid now; now=$(date +%s)
+    for f in /run/tg-bot.state.*; do
+        [[ -f "$f" ]] || continue
+        (( now - $(stat -c %Y "$f") > STATE_TTL )) || continue
+        cid="${f##*.}"; rm -f "$f"
+        CUR_CHAT="$cid"; reply "⏰ Waktu habis (${STATE_TTL} detik tanpa balasan). Proses dibatalkan. Ketik /menu untuk mulai lagi."
+    done
+}
+
+# kb COLS  <<< "label|data" per baris  -> JSON inline_keyboard
+kb() { jq -Rn --argjson c "${1:-2}" '[inputs | select(length>0) | split("|") | {text:.[0], callback_data:.[1]}] | [range(0;length;$c) as $i | .[$i:$i+$c]] | {inline_keyboard:.}'; }
+
+send_kb() {   # send_kb "teks" "json_keyboard"
+    curl -fsS --max-time 15 -X POST "${API}/sendMessage" -d "chat_id=${CUR_CHAT}" -d parse_mode=HTML \
+        --data-urlencode "text=$1" --data-urlencode "reply_markup=$2" >/dev/null 2>&1 || true
+}
+
+# kbr: baris dipisah baris kosong -> JSON inline_keyboard (lebar baris bebas)
+kbr() { jq -Rn '[inputs] | reduce .[] as $l ([[]]; if $l=="" then .+[[]] else (.[-1] += [($l|split("|")|{text:.[0],callback_data:.[1]})]) end) | map(select(length>0)) | {inline_keyboard:.}'; }
+
+# info server (di-cache 1 jam; kota/ISP butuh internet)
+server_info() {
+    local f=/run/tg-bot.info
+    if [[ ! -f "$f" ]] || (( $(date +%s) - $(stat -c %Y "$f") > 3600 )); then
+        local dom ip os city
+        dom=$(grep -oP 'server_name\s+\K[^;\s_]+' /etc/nginx/sites-available/tunneling 2>/dev/null | head -n1)
+        ip=$(curl -s4 --max-time 3 icanhazip.com 2>/dev/null)
+        os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Linux}")
+        city=$(curl -s4 --max-time 3 "https://ipinfo.io/${ip}/city" 2>/dev/null)
+        [[ "$city" == *"{"* || "$city" == *"<"* ]] && city=""
+        printf 'DOM=%q\nIP=%q\nOS=%q\nCITY=%q\n' "${dom:-$ip}" "${ip:--}" "$os" "${city:--}" > "$f"
+    fi
+    cat "$f"
+}
+count_acc() {   # count_acc ssh|proto  -> "total terkunci"
+    if [[ "$1" == ssh ]]; then
+        awk -F'|' 'NF>=6 {t++; if ($6!="ACTIVE") l++} END {print t+0, l+0}' "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" 2>/dev/null
+    elif [[ "$1" == xray ]]; then
+        awk -F'|' 'NF>=7 {t++; if ($7!="ACTIVE") l++} END {print t+0, l+0}' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null
+    else
+        awk -F'|' -v p="$1" '$1==p {t++; if ($7!="ACTIVE") l++} END {print t+0, l+0}' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null
+    fi
+}
+acc_row() {   # acc_row label key
+    local t l pad; read -r t l <<< "$(count_acc "$2")"
+    pad=$((15 - ${#1})); [[ $pad -lt 1 ]] && pad=1
+    printf ' %s%*s%3s' "$1" "$pad" "" "$t"
+    [[ "$l" -gt 0 ]] && printf '  (🔒%s)' "$l"
+    printf '\n'
+}
+
+
+conf_get() { grep -oP "^$1=\"\K[^\"]*" "$CONF_FILE" 2>/dev/null | head -n1; }
+get_isp() {   # sinkron dengan menu: pakai ISP_CACHE di config.conf, kalau kosong ambil & simpan
+    local isp; isp=$(conf_get ISP_CACHE)
+    if [[ -z "$isp" ]]; then
+        isp=$(curl -s4 --max-time 3 https://ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //')
+        [[ "$isp" == *"{"* || "$isp" == *"<"* ]] && isp=""
+        [[ -n "$isp" ]] && sed -i "s|^ISP_CACHE=.*|ISP_CACHE=\"${isp//|/ }\"|" "$CONF_FILE" 2>/dev/null
+    fi
+    echo "${isp:-Unknown}"
+}
+cpu_usage() {
+    local u1 n1 s1 i1 w1 q1 sq1 st1 u2 n2 s2 i2 w2 q2 sq2 st2
+    read -r _ u1 n1 s1 i1 w1 q1 sq1 st1 _ < /proc/stat; sleep 0.3
+    read -r _ u2 n2 s2 i2 w2 q2 sq2 st2 _ < /proc/stat
+    local dt=$(( (u2+n2+s2+i2+w2+q2+sq2+st2) - (u1+n1+s1+i1+w1+q1+sq1+st1) )) di=$(( (i2+w2) - (i1+w1) ))
+    (( dt > 0 )) && awk -v a="$dt" -v b="$di" 'BEGIN{printf "%.1f%%", (a-b)*100/a}' || echo "0.0%"
+}
+fmt_uptime() {
+    awk '{s=int($1); d=int(s/86400); h=int((s%86400)/3600); m=int((s%3600)/60);
+        if (d>0) printf "%dd %dh %dm", d, h, m; else if (h>0) printf "%dh %dm", h, m; else printf "%dm", m}' /proc/uptime
+}
+ram_usage() {
+    free -m | awk '/Mem:/{ if ($2>=1024) printf "%.1f / %.1f GB", $3/1024, $2/1024; else printf "%d / %d MB", $3, $2 }'
+}
+human_bytes() { awk -v b="${1:-0}" 'BEGIN{ if (b>=1073741824) printf "%.2f GB", b/1073741824; else if (b>=1048576) printf "%.1f MB", b/1048576; else printf "%.0f KB", b/1024 }'; }
+
+# laporan layanan — logika sama dengan Features > 01 Running Service
+status_report() {
+    local xray_cfg=/usr/local/etc/xray/config.json hap_cfg=/etc/haproxy/haproxy.cfg ngx=/etc/nginx/sites-available/tunneling
+    local xtags=""; [[ -f "$xray_cfg" ]] && xtags=$(jq -r '(.inbounds // [])[]?.tag // empty' "$xray_cfg" 2>/dev/null)
+    local -A up=()
+    sa() { [[ -n "${up[$1]+x}" ]] || { systemctl is-active "$1" >/dev/null 2>&1 && up[$1]=1 || up[$1]=0; }; [[ "${up[$1]}" -eq 1 ]]; }
+    sany() { local u; for u in "$@"; do sa "$u" && return 0; done; return 1; }
+    xt() { [[ -n "$xtags" ]] && grep -qx "$1" <<< "$xtags"; }
+    nl() { [[ -f "$ngx" ]] && grep -qE "location[[:space:]]+(=[[:space:]]+|\^~[[:space:]]+)?${1}([[:space:]]|\{)" "$ngx" 2>/dev/null; }
+    hh() { [[ -f "$hap_cfg" ]] && grep -q "$1" "$hap_cfg" 2>/dev/null; }
+
+    local ssh=0 ou=0 ot=0 os=0 ow=0 ohs=0 oho=0 wsp=0 b1=0 b2=0 b3=0 hap=0 cron=0 ngi=0 udp=2 sdns=2 iu=0 isd=0
+    local vmt=0 vmn=0 vmg=0 vmh=0 vmx=0 vlt=0 vln=0 vlg=0 vlh=0 vlx=0 trt=0 trn=0 trg=0 trh=0 trx=0 ssw=0 ssn=0 ssg=0
+    sany ssh sshd && ssh=1; sa openvpn@server && ou=1; sa openvpn@tcp && ot=1; sa haproxy && hap=1; sa nginx && ngi=1
+    sany cron crond && cron=1; sa ssh-ws && wsp=1; sa badvpn-7100 && b1=1; sa badvpn-7200 && b2=1; sa badvpn-7300 && b3=1
+    if [[ -x /usr/local/bin/udp-custom && -f /etc/systemd/system/udp-custom.service ]]; then iu=1; sa udp-custom && udp=1 || udp=0; fi
+    if [[ -x /usr/local/bin/dnstt-server && -f /etc/systemd/system/slowdns.service ]]; then isd=1; sa slowdns && sdns=1 || sdns=0; fi
+    [[ $ot -eq 1 && $hap -eq 1 ]] && hh ft_ovpn_ssl && os=1
+    [[ $ot -eq 1 && $ngi -eq 1 && $hap -eq 1 ]] && sa ovpn-ws && nl /ovpn && ow=1
+    [[ $ssh -eq 1 ]] && sa ohp-ssh && ohs=1
+    [[ $ot -eq 1 ]] && sa ohp-openvpn && oho=1
+    if sa xray; then
+        if [[ $ngi -eq 1 ]]; then
+            xt vmess-ws && vmn=1; [[ $vmn -eq 1 && $hap -eq 1 ]] && vmt=1
+            [[ $hap -eq 1 ]] && xt vmess-grpc && vmg=1
+            xt vmess-hu && nl /vmess-hu && vmh=1; xt vmess-xhttp && nl /vmess-xhttp && vmx=1
+            xt vless-ws && vln=1; [[ $vln -eq 1 && $hap -eq 1 ]] && vlt=1
+            [[ $hap -eq 1 ]] && xt vless-grpc && vlg=1
+            xt vless-hu && nl /vless-hu && vlh=1; xt vless-xhttp && nl /vless-xhttp && vlx=1
+            xt trojan-ws && trn=1; [[ $trn -eq 1 && $hap -eq 1 ]] && trt=1
+            [[ $hap -eq 1 ]] && xt trojan-grpc && trg=1
+            xt trojan-hu && nl /trojan-hu && trh=1; xt trojan-xhttp && nl /trojan-xhttp && trx=1
+            xt ss-ws && nl /ss-ws && ssw=1
+            [[ $hap -eq 1 ]] && xt ss-grpc && nl /ss-grpc && ssg=1
+        fi
+        xt shadowsocks && ssn=1
+    fi
+    local c_core=$((ssh+wsp+ohs+oho+b1+b2+b3+hap+ngi+cron)) c_ovpn=$((ou+ot+os+ow))
+    local c_xray=$((vmt+vmn+vmg+vmh+vmx+vlt+vln+vlg+vlh+vlx+trt+trn+trg+trh+trx+ssw+ssn+ssg))
+    local c_extra=$(( (udp==1?1:0) + (sdns==1?1:0) )) m_extra=$((iu+isd))
+    local c_tot=$((c_core+c_ovpn+c_xray+c_extra)) m_tot=$((32+m_extra))
+
+    sec() { local t="─ $1 " pad; pad=$(printf '%*s' $((30 - ${#t})) '' | sed 's/ /─/g'); printf '%s%s\n' "$t" "$pad"; }
+    d() { case "$1" in 1) printf '🟢' ;; 2) printf '➖' ;; *) printf '🔴' ;; esac; }
+    row() { printf ' %-21s %s\n' "$1" "$(d "$2")"; }
+    xrow() { printf ' %-9s TLS %s NTLS %s gRPC %s\n' "$1" "$(d "$2")" "$(d "$3")" "$(d "$4")"; printf '%11sHU %s XHTTP %s\n' "" "$(d "$5")" "$(d "$6")"; }
+
+    local DEF_IFACE; DEF_IFACE=$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}')
+    local ver client script dom ip city isp tday=0 mon=0
+    ver=$(cat /etc/tunnel/versi 2>/dev/null || echo 1.0.0)
+    client=$(conf_get CLIENT_NAME); script=$(conf_get SCRIPT_NAME)
+    eval "$(server_info)"; isp=$(get_isp)
+    if command -v vnstat >/dev/null 2>&1 && [[ -n "$DEF_IFACE" ]]; then
+        read -r tday mon < <(vnstat -i "$DEF_IFACE" --json 2>/dev/null | jq -r '.interfaces[0].traffic | [((.day[-1] // {rx:0,tx:0}) | (.rx+.tx)), ((.month[-1] // {rx:0,tx:0}) | (.rx+.tx))] | @tsv' 2>/dev/null)
+    fi
+    local rx tx
+    rx=$(cat "/sys/class/net/${DEF_IFACE}/statistics/rx_bytes" 2>/dev/null || echo 0)
+    tx=$(cat "/sys/class/net/${DEF_IFACE}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    [[ "${tday:-}" =~ ^[0-9]+$ ]] || tday=0; [[ "${mon:-}" =~ ^[0-9]+$ ]] || mon=0
+
+    {
+    sec "SERVER STATUS"
+    echo " Client  : ${client:-wibukarbit}"
+    echo " Script  : ${script:-${client:-wibukarbit}}  v${ver}"
+    echo " OS      : $(awk -F= '/^PRETTY_NAME/{gsub(/"/,"",$2); gsub(/GNU\/Linux /,"",$2); print $2}' /etc/os-release)"
+    echo " CPU     : $(cpu_usage)"
+    echo " RAM     : $(ram_usage)"
+    echo " Uptime  : $(fmt_uptime)"
+    echo " IP      : ${IP}"
+    echo " ISP     : ${isp}"
+    echo " Kota    : ${CITY}"
+    echo " Domain  : ${DOM}"
+    sec "TRAFFIC (${DEF_IFACE:--})"
+    echo " Today   : $(human_bytes "$tday")"
+    echo " Month   : $(human_bytes "$mon")"
+    echo " RX / TX : $(human_bytes "$rx") / $(human_bytes "$tx")"
+    sec "SSH, OHP & CORE ${c_core}/10"
+    row "SSH / TUN (OpenSSH)" $ssh; row "SSH WebSocket (ePRO)" $wsp; row "OHP OpenSSH" $ohs; row "OHP OpenVPN" $oho
+    printf ' %-21s 7100 %s 7200 %s 7300 %s\n' "BadVPN UDPGW" "$(d $b1)" "$(d $b2)" "$(d $b3)"
+    row "HAProxy" $hap; row "Nginx Webserver" $ngi; row "Cron Scheduler" $cron
+    sec "OPENVPN ${c_ovpn}/4"
+    row "OpenVPN UDP 1194" $ou; row "OpenVPN TCP 1194" $ot; row "OpenVPN SSL 990" $os; row "OpenVPN WS-SSL /ovpn" $ow
+    sec "XRAY ${c_xray}/18"
+    xrow VMess $vmt $vmn $vmg $vmh $vmx
+    xrow VLESS $vlt $vln $vlg $vlh $vlx
+    xrow Trojan $trt $trn $trg $trh $trx
+    printf ' %-9s WS %s Non-WS %s gRPC %s\n' "Shadowsck" "$(d $ssw)" "$(d $ssn)" "$(d $ssg)"
+    echo " HU = HTTP Upgrade"
+    if (( m_extra > 0 )); then sec "EXTRA ${c_extra}/${m_extra}"; else sec "EXTRA (opsional)"; fi
+    row "SSH UDP Custom" $udp; row "SlowDNS (DNSTT)" $sdns
+    sec "${c_tot}/${m_tot} SERVICE ON"
+    }
+}
+
+status_page() {
+    local tmp mid pct=0 kbj txt
+    tmp=$(mktemp)
+    status_report > "$tmp" 2>/dev/null &
+    local pid=$!
+    mid=$(tg_send_id "📊 <b>Mengambil data server</b>
+<code>$(bar 0)</code>")
+    while kill -0 "$pid" 2>/dev/null; do
+        [[ $pct -lt 90 ]] && pct=$((pct + 15))
+        [[ -n "$mid" ]] && tg_edit "$mid" "📊 <b>Mengambil data server</b>
+<code>$(bar "$pct")</code>"
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null
+    while [[ $pct -lt 100 ]]; do
+        pct=$((pct + 20)); [[ $pct -gt 100 ]] && pct=100
+        [[ -n "$mid" ]] && tg_edit "$mid" "📊 <b>Mengambil data server</b>
+<code>$(bar "$pct")</code>"
+        sleep 0.6
+    done
+    [[ -n "$mid" ]] && tg_edit "$mid" "⏳ <i>Wait.. Setting up Server Data</i>"
+    sleep 1
+    kbj=$(kbr <<'EOF'
+🔄 Refresh|a:status
+
+‹ Main Menu ›|m:main
+EOF
+)
+    txt="<pre>$(tg_html < "$tmp")</pre>"
+    rm -f "$tmp"
+    send_kb "$txt" "$kbj"
+    [[ -n "$mid" ]] && tg_edit "$mid" "✅ <b>Data server siap</b>"
+}
+
+run_speedtest_cmd() {
+    local is_ookla=0 arch tg_arch tmpd
+    if command -v speedtest >/dev/null 2>&1 && speedtest --version 2>/dev/null | grep -qi "Ookla"; then
+        is_ookla=1
+    else
+        arch=$(uname -m)
+        case "$arch" in
+            x86_64) tg_arch="x86_64" ;;
+            aarch64|arm64) tg_arch="aarch64" ;;
+            armv7l) tg_arch="armhf" ;;
+            *) tg_arch="" ;;
+        esac
+        if [[ -n "$tg_arch" ]]; then
+            tmpd=$(mktemp -d)
+            if curl -fsSL --max-time 30 "https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-${tg_arch}.tgz" -o "$tmpd/ookla.tgz" && \
+               tar -xzf "$tmpd/ookla.tgz" -C "$tmpd" speedtest && \
+               install -m 755 "$tmpd/speedtest" /usr/local/bin/speedtest; then
+                is_ookla=1
+            fi
+            rm -rf "$tmpd"
+        fi
+    fi
+    if [[ $is_ookla -eq 1 ]]; then
+        local json
+        json=$(HOME="${HOME:-/root}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/root/.config}" \
+            speedtest --accept-license --accept-gdpr --format=json 2>/dev/null || true)
+        if [[ -n "$json" ]] && jq -e '.download.bandwidth' >/dev/null 2>&1 <<< "$json"; then
+            jq -r '
+                "🚀 <b>SPEEDTEST OOKLA</b>\n\n" +
+                "ISP       : " + (.isp // "-") + "\n" +
+                "Server    : " + (.server.name // "-") + " (" + (.server.location // "-") + ")\n" +
+                "Ping      : " + ((.ping.latency // 0) * 10 | round / 10 | tostring) + " ms (jitter " + ((.ping.jitter // 0) * 10 | round / 10 | tostring) + " ms)\n" +
+                "Download  : " + (((.download.bandwidth // 0) * 8 / 1000000) * 100 | round / 100 | tostring) + " Mbps\n" +
+                "Upload    : " + (((.upload.bandwidth // 0) * 8 / 1000000) * 100 | round / 100 | tostring) + " Mbps\n" +
+                "PacketLoss: " + ((.packetLoss // 0) | tostring) + "%\n" +
+                (if .result.url then "Hasil     : " + .result.url else "" end)
+            ' <<< "$json"
+            return 0
+        fi
+        local raw; raw=$(HOME="${HOME:-/root}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/root/.config}" \
+            speedtest --accept-license --accept-gdpr 2>&1 | strip_ansi || true)
+        printf '🚀 <b>SPEEDTEST OOKLA</b>\n<pre>%s</pre>' "$(printf '%s' "${raw:-Gagal menjalankan speedtest.}" | tg_html)"
+    elif command -v speedtest-cli >/dev/null 2>&1; then
+        local raw; raw=$(speedtest-cli --simple 2>&1 | strip_ansi || true)
+        printf '🚀 <b>SPEEDTEST</b>\n<pre>%s</pre>' "$(printf '%s' "${raw:-Gagal menjalankan speedtest.}" | tg_html)"
+    else
+        printf '❌ Gagal memasang Ookla Speedtest CLI (cek koneksi internet).'
+    fi
+}
+
+speedtest_page() {
+    local tmp mid pct=0 kbj txt
+    tmp=$(mktemp)
+    run_speedtest_cmd > "$tmp" 2>/dev/null &
+    local pid=$!
+    mid=$(tg_send_id "🚀 <b>Menjalankan Speedtest</b>
+<code>$(bar 0)</code>")
+    while kill -0 "$pid" 2>/dev/null; do
+        [[ $pct -lt 90 ]] && pct=$((pct + 10))
+        [[ -n "$mid" ]] && tg_edit "$mid" "🚀 <b>Menjalankan Speedtest</b>
+<code>$(bar "$pct")</code>"
+        sleep 2
+    done
+    wait "$pid" 2>/dev/null
+    while [[ $pct -lt 100 ]]; do
+        pct=$((pct + 20)); [[ $pct -gt 100 ]] && pct=100
+        [[ -n "$mid" ]] && tg_edit "$mid" "🚀 <b>Menjalankan Speedtest</b>
+<code>$(bar "$pct")</code>"
+        sleep 0.5
+    done
+    [[ -n "$mid" ]] && tg_edit "$mid" "⏳ <i>Menyiapkan hasil speedtest...</i>"
+    sleep 0.5
+    kbj=$(kbr <<'EOF'
+🔄 Test Ulang|a:speedtest
+
+‹ Main Menu ›|m:main
+EOF
+)
+    txt=$(cat "$tmp"); rm -f "$tmp"
+    send_kb "${txt:-❌ Speedtest gagal.}" "$kbj"
+    [[ -n "$mid" ]] && tg_edit "$mid" "✅ <b>Speedtest selesai</b>"
+}
+
+check_users_text() {   # check_users_text ssh | xray [proto]
+    local kind="$1" pf="${2:-}" cur_time online=0 lines="" total=0
+    cur_time=$(date +"%H:%M:%S")
+    declare -A LC=()
+    if [[ "$kind" == "ssh" ]]; then
+        local db="${SSH_DB:-/etc/tunnel/ssh-accounts.db}"
+        if [[ ! -s "$db" ]]; then reply_plain "Belum ada akun SSH/OVPN terdaftar."; return; fi
+        "$SSHM" ovpn-account >/dev/null 2>&1 || true
+        local u c
+        while read -r u c; do [[ -n "$u" ]] && LC["$u"]="$c"; done < <("$SSHM" login-counts 2>/dev/null)
+        local user _p exp lip qgb st _lu used q_str ip_str lg tag
+        while IFS='|' read -r user _p exp lip qgb st _lu; do
+            [[ -z "$user" ]] && continue
+            total=$((total + 1))
+            lip=${lip:-0}; qgb=${qgb:-0}; st=${st:-ACTIVE}
+            lg=${LC[$user]:-0}; [[ "$lg" -gt 0 ]] && online=$((online + 1))
+            used=$(get_bytes "ssh_${user}")
+            if [[ "$qgb" -eq 0 ]]; then q_str="$(fmt_used "$used")/Unl"; else q_str="$(fmt_used "$used")/${qgb}GB"; fi
+            if [[ "$lip" -eq 0 ]]; then ip_str="${lg}/Unl"; else ip_str="${lg}/${lip}"; fi
+            tag=""; [[ "$st" != "ACTIVE" ]] && tag=" 🔒"
+            lines+="$(printf '%s | %s | %s | %s%s' "$cur_time" "$(printf '%s' "$user" | tg_html)" "$q_str" "$ip_str" "$tag")"$'\n'
+        done < "$db"
+        reply_plain "👥 <b>Check Login SSH</b> (${online}/${total} online)
+<i>Waktu | Username | Quota | Login/Limit IP</i>
+
+${lines}"
+    else
+        local db="${XRAY_DB:-/usr/local/etc/xray/accounts.db}"
+        if [[ ! -s "$db" ]]; then reply_plain "Belum ada akun Xray terdaftar."; return; fi
+        "$XRAYM" accounting >/dev/null 2>&1 || true
+        local e c
+        while read -r e c; do [[ -n "$e" ]] && LC["$e"]="$c"; done < <("$XRAYM" login-counts 2>/dev/null)
+        local proto user _uid exp lip qgb st _lu used q_str ip_str lg tag ptag uname
+        while IFS='|' read -r proto user _uid exp lip qgb st _lu; do
+            [[ -z "$proto" ]] && continue
+            [[ -n "$pf" && "$proto" != "$pf" ]] && continue
+            total=$((total + 1))
+            lip=${lip:-0}; qgb=${qgb:-0}; st=${st:-ACTIVE}
+            lg=${LC[${proto}_${user}]:-0}; [[ "$lg" -gt 0 ]] && online=$((online + 1))
+            used=$(get_bytes "xray_${proto}_${user}")
+            if [[ "$qgb" -eq 0 ]]; then q_str="$(fmt_used "$used")/Unl"; else q_str="$(fmt_used "$used")/${qgb}GB"; fi
+            if [[ "$lip" -eq 0 ]]; then ip_str="${lg}/Unl"; else ip_str="${lg}/${lip}"; fi
+            tag=""; [[ "$st" != "ACTIVE" ]] && tag=" 🔒"
+            if [[ -n "$pf" ]]; then
+                uname="$user"
+            else
+                case "$proto" in vmess) ptag=vm ;; vless) ptag=vl ;; trojan) ptag=tr ;; shadowsocks) ptag=ss ;; *) ptag="$proto" ;; esac
+                uname="${user} [${ptag}]"
+            fi
+            lines+="$(printf '%s | %s | %s | %s%s' "$cur_time" "$(printf '%s' "$uname" | tg_html)" "$q_str" "$ip_str" "$tag")"$'\n'
+        done < "$db"
+        if [[ "$total" -eq 0 ]]; then
+            reply_plain "Belum ada akun ${pf:-Xray} terdaftar."
+            return
+        fi
+        local lbl="Xray"; [[ -n "$pf" ]] && lbl="${pf^^}"
+        reply_plain "👥 <b>Check Login ${lbl}</b> (${online}/${total} online)
+<i>Waktu | Username | Quota | Login/Limit IP</i>
+
+${lines}"
+    fi
+}
+
+dashboard_text() {
+    local DOM IP OS CITY mem up isp
+    eval "$(server_info)"
+    isp=$(get_isp)
+    printf '%s\n' "╭─────────────────────╮
+   ✦ <b>$(printf '%s' "${SCRIPT_NAME:-$(conf_get SCRIPT_NAME)}" | tr '[:lower:]' '[:upper:]' | tg_html) TUNNEL PANEL</b> ✦
+╰─────────────────────╯
+<code> Host    $(printf '%s' "$DOM" | tg_html)
+ IP      ${IP}
+ ISP     $(printf '%s' "$isp" | tg_html)
+ Lokasi  $(printf '%s' "$CITY" | tg_html)
+ OS      $(printf '%s' "$OS" | tg_html)
+ Uptime  $(fmt_uptime)
+ RAM     $(ram_usage)</code>
+
+┈┈┈┈┈┈ <b>AKUN</b> ┈┈┈┈┈┈
+<code>$(acc_row "SSH·OVPN" ssh)
+$(acc_row "Xray" xray)
+$(acc_row "├─ VMess" vmess)
+$(acc_row "├─ VLESS" vless)
+$(acc_row "├─ Trojan" trojan)
+$(acc_row "└─ Shadowsocks" shadowsocks)</code>
+<i>(🔒 = terkunci/expired)</i>"
+}
+
+# keyboard persisten di dekat kolom ketik (sebelah ikon stiker)
+REPLY_KB='{"keyboard":[[{"text":"☰ Menu"},{"text":"📊 Status"}],[{"text":"🚀 Speedtest"},{"text":"⚙️ Other Setting"}]],"resize_keyboard":true,"is_persistent":true,"input_field_placeholder":"Ketuk ☰ Menu atau /menu"}'
+ensure_reply_kb() {
+    local mk="/run/tg-bot.kb4.${CUR_CHAT}"
+    [[ -f "$mk" ]] && return 0
+    rm -f "/run/tg-bot.kb.${CUR_CHAT}" "/run/tg-bot.kb2.${CUR_CHAT}" "/run/tg-bot.kb3.${CUR_CHAT}" 2>/dev/null || true
+    : > "$mk"
+    send_kb "✦ <b>Panel siap.</b> Gunakan tombol di bawah untuk membuka menu cepat." "$REPLY_KB"
+}
+
+other_menu() {
+    send_kb "<b>⚙️ OTHER SETTING</b>
+Pilih tindakan server:" "$(kbr <<'EOF'
+💾 Backup|ot:backup
+📥 Restore|ot:restore
+
+🔁 Restart Service|ot:restart
+🔄 Reboot Server|ot:reboot
+
+‹ Kembali|m:main
+EOF
+)"
+}
+
+do_restart_services() {
+    sshd -t 2>/dev/null && systemctl restart ssh 2>/dev/null || true
+    systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 cron vnstat 2>/dev/null || true
+    [[ -f /etc/systemd/system/udp-custom.service ]] && systemctl restart udp-custom 2>/dev/null || true
+    [[ -f /etc/systemd/system/slowdns.service ]] && systemctl restart slowdns 2>/dev/null || true
+    systemctl reset-failed xray 2>/dev/null || true
+    systemctl restart xray 2>/dev/null || true
+    systemctl restart openvpn@server openvpn@tcp 2>/dev/null || true
+    echo "[+] Semua service tunnel berhasil direstart!"
+}
+
+do_backup() {   # do_backup <password>
+    local pw="$1"
+    if ! command -v openssl >/dev/null 2>&1; then
+        reply_plain "❌ openssl tidak ditemukan di server."
+        return
+    fi
+    local targets=() p
+    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/slowdns etc/udp-custom etc/issue.net etc/cron.d/tunnel-auto-reboot; do
+        [[ -e "/${p}" ]] && targets+=("$p")
+    done
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        reply_plain "❌ Tidak ada data tunnel untuk dibackup."
+        return
+    fi
+    local uid ts fname out_dir out_file tmp_tar size_b size_h DOM IP OS CITY url
+    eval "$(server_info)"
+    uid=$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 24)
+    ts=$(date +"%Y%m%d-%H%M%S")
+    fname="backup-${ts}.tar.gz"
+    out_dir="/var/www/backup/${uid}"
+    out_file="${out_dir}/${fname}"
+    tmp_tar=$(mktemp /tmp/tun-bak.XXXXXX.tar.gz)
+    chmod 600 "$tmp_tar"
+    local tar_rc=0
+    tar -C / -czf "$tmp_tar" "${targets[@]}" 2>/dev/null || tar_rc=$?
+    if (( tar_rc > 1 )) || [[ ! -s "$tmp_tar" ]] || ! tar -tzf "$tmp_tar" >/dev/null 2>&1; then
+        rm -f "$tmp_tar"
+        reply_plain "❌ Gagal membuat arsip backup."
+        return
+    fi
+    mkdir -p "$out_dir"; chmod 755 "$out_dir"
+    if ! OPENSSL_PASS="$pw" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+        -in "$tmp_tar" -out "$out_file" -pass env:OPENSSL_PASS 2>/dev/null; then
+        rm -f "$tmp_tar" "$out_file"; rmdir "$out_dir" 2>/dev/null || true
+        reply_plain "❌ Gagal mengenkripsi file backup."
+        return
+    fi
+    rm -f "$tmp_tar"; chmod 644 "$out_file"
+    size_b=$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)
+    size_h=$(human_bytes "$size_b")
+    if [[ -n "$DOM" && "$DOM" != "$IP" && "$DOM" != "-" ]]; then
+        url="https://${DOM}/backup/${uid}/${fname}"
+    else
+        url="http://${IP}/backup/${uid}/${fname}"
+    fi
+    curl -fsS --max-time 60 -X POST "${API}/sendDocument" \
+        -F "chat_id=${CUR_CHAT}" \
+        -F "document=@${out_file}" \
+        -F "caption=Backup Tunnel (${DOM}) - ${size_h}" >/dev/null 2>&1 || true
+    reply_plain "✅ <b>Backup Berhasil Dibuat</b>
+Ukuran : ${size_h}
+Waktu  : $(date +"%Y-%m-%d %H:%M:%S")
+Enkripsi: AES-256-CBC
+URL    : <code>$(printf '%s' "$url" | tg_html)</code>
+File   : <code>$(printf '%s' "$out_file" | tg_html)</code>
+
+<i>Simpan password Anda baik-baik untuk proses restore.</i>"
+}
+
+do_restore() {   # do_restore <url_or_path> [password]
+    local src="$1" pw="${2:-}"
+    local tmpd dl_file dec_file stage_dir
+    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX)
+    chmod 700 "$tmpd"
+    dl_file="${tmpd}/download.bak"
+    dec_file="${tmpd}/archive.tar.gz"
+    stage_dir="${tmpd}/stage"
+    mkdir -p "$stage_dir"
+    if [[ "$src" =~ ^https?:// ]]; then
+        if ! curl -fkSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || [[ ! -s "$dl_file" ]]; then
+            rm -rf "$tmpd"
+            reply_plain "❌ Gagal mengunduh file backup dari URL."
+            return
+        fi
+    elif [[ -f "$src" ]]; then
+        cp "$src" "$dl_file"
+    else
+        rm -rf "$tmpd"
+        reply_plain "❌ File backup tidak ditemukan: $(printf '%s' "$src" | tg_html)"
+        return
+    fi
+    local magic=""
+    magic=$(head -c 8 "$dl_file" 2>/dev/null | tr -d '\0' || true)
+    if [[ "$magic" == "Salted__" ]]; then
+        if [[ -z "$pw" ]]; then
+            rm -rf "$tmpd"
+            reply_plain "❌ File backup terenkripsi. Kirim format: <code>URL_ATAU_PATH PASSWORD</code>"
+            return
+        fi
+        if ! OPENSSL_PASS="$pw" openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+            -in "$dl_file" -out "$dec_file" -pass env:OPENSSL_PASS 2>/dev/null; then
+            rm -rf "$tmpd"
+            reply_plain "❌ Dekripsi gagal! Password salah atau file rusak."
+            return
+        fi
+    else
+        cp "$dl_file" "$dec_file"
+    fi
+    if ! gzip -t "$dec_file" 2>/dev/null || ! tar -tzf "$dec_file" >/dev/null 2>&1; then
+        rm -rf "$tmpd"
+        reply_plain "❌ Arsip backup rusak atau password salah."
+        return
+    fi
+    if tar -tzf "$dec_file" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/'; then
+        rm -rf "$tmpd"
+        reply_plain "❌ Arsip backup mengandung path tidak aman."
+        return
+    fi
+    if ! tar -xzf "$dec_file" -C "$stage_dir" 2>/dev/null; then
+        rm -rf "$tmpd"
+        reply_plain "❌ Gagal mengekstrak arsip backup."
+        return
+    fi
+    if [[ ! -d "${stage_dir}/etc/tunnel" && ! -d "${stage_dir}/usr/local/etc/xray" ]]; then
+        rm -rf "$tmpd"
+        reply_plain "❌ Isi arsip bukan backup tunneling yang valid."
+        return
+    fi
+    local local_ver=""
+    [[ -f /etc/tunnel/versi ]] && local_ver=$(cat /etc/tunnel/versi 2>/dev/null || true)
+    if [[ -d "${stage_dir}/etc/tunnel" ]]; then
+        mkdir -p /etc/tunnel
+        cp -a "${stage_dir}/etc/tunnel/." /etc/tunnel/
+        [[ -n "$local_ver" ]] && printf '%s\n' "$local_ver" > /etc/tunnel/versi
+        [[ -f "$CONF_FILE" ]] && sed -i 's|^ISP_CACHE=.*|ISP_CACHE=""|' "$CONF_FILE" 2>/dev/null || true
+    fi
+    if [[ -d "${stage_dir}/usr/local/etc/xray" ]]; then
+        mkdir -p /usr/local/etc/xray
+        cp -a "${stage_dir}/usr/local/etc/xray/." /usr/local/etc/xray/
+        [[ -f /usr/local/etc/xray/config.json ]] && chmod 644 /usr/local/etc/xray/config.json
+    fi
+    [[ -d "${stage_dir}/etc/openvpn" ]] && { mkdir -p /etc/openvpn; cp -a "${stage_dir}/etc/openvpn/." /etc/openvpn/; }
+    [[ -d "${stage_dir}/etc/slowdns" ]] && { mkdir -p /etc/slowdns; cp -a "${stage_dir}/etc/slowdns/." /etc/slowdns/; [[ -f /etc/slowdns/server.key ]] && chmod 600 /etc/slowdns/server.key; }
+    [[ -d "${stage_dir}/etc/udp-custom" ]] && { mkdir -p /etc/udp-custom; cp -a "${stage_dir}/etc/udp-custom/." /etc/udp-custom/; }
+    [[ -f "${stage_dir}/etc/issue.net" ]] && cp -f "${stage_dir}/etc/issue.net" /etc/issue.net
+    rm -rf "$tmpd"
+
+    # Sinkronisasi user SSH ke sistem Linux
+    local ssh_sync=0 user pass exp lip qgb st lu uid_num exp_date_sys
+    if [[ -f "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" ]]; then
+        while IFS='|' read -r user pass exp lip qgb st lu; do
+            [[ -z "$user" || ! "$user" =~ ^[a-zA-Z0-9_-]+$ || "$user" == "root" ]] && continue
+            if id "$user" >/dev/null 2>&1; then
+                uid_num=$(id -u "$user" 2>/dev/null || echo 0)
+                (( uid_num < 1000 )) && continue
+            fi
+            if [[ "$exp" =~ ^[0-9]+$ && "$exp" -gt 0 ]]; then
+                exp_date_sys=$(date -d "@${exp}" +"%Y-%m-%d" 2>/dev/null || date -d "+30 days" +"%Y-%m-%d")
+            else
+                exp_date_sys=$(date -d "+30 days" +"%Y-%m-%d")
+            fi
+            if ! id "$user" >/dev/null 2>&1; then
+                useradd -e "$exp_date_sys" -s /bin/false -M "$user" 2>/dev/null || continue
+            else
+                chage -E "$exp_date_sys" "$user" >/dev/null 2>&1 || true
+            fi
+            [[ -n "$pass" ]] && printf '%s:%s\n' "$user" "$pass" | chpasswd >/dev/null 2>&1 || true
+            if [[ "${st:-ACTIVE}" == "ACTIVE" ]]; then passwd -u "$user" >/dev/null 2>&1 || true
+            else passwd -l "$user" >/dev/null 2>&1 || true; fi
+            ssh_sync=$((ssh_sync + 1))
+        done < "${SSH_DB:-/etc/tunnel/ssh-accounts.db}"
+    fi
+    "$SSHM" sync-iptables >/dev/null 2>&1 || true
+    "$XRAYM" ensure-config >/dev/null 2>&1 || true
+    do_restart_services >/dev/null 2>&1 || true
+    local xcnt=0
+    [[ -f "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" ]] && xcnt=$(grep -c '[^[:space:]]' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null || true)
+    reply_plain "✅ <b>Restore Berhasil!</b>
+• Akun SSH dipulihkan : ${ssh_sync}
+• Akun Xray terdaftar : ${xcnt:-0}
+• Semua service telah direstart."
+}
+
+main_menu() {
+    ensure_reply_kb
+    send_kb "$(dashboard_text)" "$(kbr <<'EOF'
+🔐  SSH · OVPN  Manager|m:ssh
+
+⚡  Xray  Manager|m:xray
+
+🔄 Refresh|m:main
+EOF
+)"
+}
+xray_home() {   # pilih protokol (dari tombol keyboard ⚡ Xray)
+    send_kb "<b>⚡ XRAY MANAGER</b>
+Pilih protokol:" "$(kbr <<'EOF'
+VMess|xm:vmess
+VLESS|xm:vless
+
+Trojan|xm:trojan
+Shadowsocks|xm:shadowsocks
+
+‹ Kembali|m:main
+EOF
+)"
+}
+proto_home() {   # proto_home vmess|vless|...
+    local t l; read -r t l <<< "$(count_acc "$1")"
+    send_kb "<b>⚡ ${1^^} MANAGER</b>
+<code> Total akun  ${t}
+ Terkunci    ${l}</code>" "$(kbr <<EOF
+➕ Create|xs:create:$1
+🧪 Trial|xs:trial:$1
+
+🔄 Renew|up:xray:r:$1
+🗑 Delete|up:xray:x:$1
+
+📄 Detail|up:xray:d:$1
+👥 Check Login|xc:$1
+
+🔒 Lock|up:xray:l:$1
+🔓 Unlock|up:xray:u:$1
+
+📶 Limit IP|up:xray:i:$1
+💾 Limit Quota|up:xray:q:$1
+
+📋 Daftar Akun|ul:xray:$1
+🗒 Tabel|xl:$1
+
+‹ Kembali|m:xray
+EOF
+)"
+}
+ssh_menu() {
+    local t l; read -r t l <<< "$(count_acc ssh)"
+    send_kb "<b>🔐 SSH · OVPN MANAGER</b>
+<code> Total akun  ${t}
+ Terkunci    ${l}</code>" "$(kbr <<'EOF'
+➕ Create|w:ssh_create
+🧪 Trial|w:ssh_trial
+
+🔄 Renew|up:ssh:r:
+🗑 Delete|up:ssh:x:
+
+📄 Detail|up:ssh:d:
+👥 Check Login|a:ssh_check
+
+🔒 Lock|up:ssh:l:
+🔓 Unlock|up:ssh:u:
+
+📶 Limit IP|up:ssh:i:
+💾 Limit Quota|up:ssh:q:
+
+📋 Daftar Akun|ul:ssh
+🗒 Tabel|a:ssh_list
+
+‹ Kembali|m:main
+EOF
+)"
+}
+prompt() {   # prompt "cmd + arg tetap" "petunjuk"
+    echo "$1" > "$(STATE_FILE)"
+    reply "$2
+(ketik /cancel untuk batal)"
+}
+user_pick() {   # user_pick ssh|xray act [proto]
+    local kind="$1" act="$2" pf="${3:-}" rows="" title=""
+    local back="m:$kind"
+    [[ "$kind" == xray && -n "$pf" ]] && back="xm:$pf"
+    case "$act" in
+        d) title="Detail Akun" ;;
+        r) title="Renew Akun" ;;
+        x) title="Hapus Akun" ;;
+        l) title="Lock Akun" ;;
+        u) title="Unlock Akun" ;;
+        i) title="Ubah Limit IP" ;;
+        q) title="Ubah Limit Quota" ;;
+        *) title="Pilih Akun" ;;
+    esac
+    if [[ "$kind" == "ssh" ]]; then
+        if [[ "$act" == "u" ]]; then
+            rows=$(awk -F'|' 'NF>=6 && length($1)<=40 && $6!="ACTIVE" {print $1 " (" $6 ")|s:" $1 ":u"}' "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" 2>/dev/null | head -60)
+        elif [[ "$act" == "l" ]]; then
+            rows=$(awk -F'|' 'NF>=6 && length($1)<=40 && $6=="ACTIVE" {print $1 "|s:" $1 ":l"}' "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" 2>/dev/null | head -60)
+        else
+            rows=$(awk -F'|' -v a="$act" 'NF>=6 && length($1)<=40 {print $1 "|s:" $1 ":" a}' "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" 2>/dev/null | head -60)
+        fi
+    else
+        if [[ "$act" == "u" ]]; then
+            rows=$(awk -F'|' -v pf="$pf" 'NF>=7 && length($1 $2)<=40 && (pf=="" || $1==pf) && $7!="ACTIVE" {lbl=(pf==""?$1 " " $2:$2); print lbl " (" $7 ")|x:" $1 ":" $2 ":u"}' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null | head -60)
+        elif [[ "$act" == "l" ]]; then
+            rows=$(awk -F'|' -v pf="$pf" 'NF>=7 && length($1 $2)<=40 && (pf=="" || $1==pf) && $7=="ACTIVE" {lbl=(pf==""?$1 " " $2:$2); print lbl "|x:" $1 ":" $2 ":l"}' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null | head -60)
+        else
+            rows=$(awk -F'|' -v pf="$pf" -v a="$act" 'NF>=7 && length($1 $2)<=40 && (pf=="" || $1==pf) {lbl=(pf==""?$1 " " $2:$2); print lbl "|x:" $1 ":" $2 ":" a}' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null | head -60)
+        fi
+    fi
+    local lbl_kind="$kind"; [[ "$kind" == xray && -n "$pf" ]] && lbl_kind="${pf^^}"
+    if [[ -z "$rows" ]]; then
+        if [[ "$act" == "u" ]]; then reply_plain "Tidak ada akun ${lbl_kind^^} yang terkunci.";
+        elif [[ "$act" == "l" ]]; then reply_plain "Tidak ada akun ${lbl_kind^^} aktif untuk di-lock.";
+        else reply_plain "Belum ada akun ${lbl_kind^^}."; fi
+        return
+    fi
+    rows+=$'\n'"‹ Kembali|${back}"
+    send_kb "<b>${title} (${lbl_kind^^})</b> — pilih akun:" "$(printf '%s\n' "$rows" | kb 2)"
+}
+user_list() {   # user_list ssh | xray [proto]
+    user_pick "$1" d "${2:-}"
+}
+account_actions() {   # account_actions ssh USER | xray PROTO USER
+    local pre label back
+    if [[ "$1" == "ssh" ]]; then pre="s:$2"; label="$2"; back="m:ssh"; else pre="x:$2:$3"; label="$2 $3"; back="xm:$2"; fi
+    send_kb "Aksi untuk <b>${label}</b>:" "$(kb 2 <<EOF
+🔒 Lock|${pre}:l
+🔓 Unlock|${pre}:u
+🔄 Renew|${pre}:r
+🗑 Hapus|${pre}:x
+📶 Limit IP|${pre}:i
+💾 Limit Quota|${pre}:q
+‹ Kembali|${back}
+EOF
+)"
+}
+
+
+# ----------------------------------------------------------- WIZARD BERTAHAP
+WZ=""; PROTO=""; STEP=""; F_user=""; F_pass=""; F_lip=""; F_qgb=""; F_days=""; F_min=""
+wz_steps() {
+    case "$1" in
+        ssh_create)  echo "user pass lip qgb days" ;;
+        xray_create) echo "user lip qgb days" ;;
+        ssh_trial|xray_trial) echo "min" ;;
+    esac
+}
+wz_save() {
+    {
+        printf 'WZ=%q\nPROTO=%q\nSTEP=%q\n' "$WZ" "$PROTO" "$STEP"
+        printf 'F_user=%q\nF_pass=%q\nF_lip=%q\nF_qgb=%q\nF_days=%q\nF_min=%q\n' "$F_user" "$F_pass" "$F_lip" "$F_qgb" "$F_days" "$F_min"
+    } > "$(STATE_FILE)"
+}
+wz_load() { WZ=""; PROTO=""; STEP=""; F_user=""; F_pass=""; F_lip=""; F_qgb=""; F_days=""; F_min=""
+    # shellcheck disable=SC1090
+    source "$(STATE_FILE)"; }
+wz_ask() {
+    local list n i=0 total pos=0 st
+    list=$(wz_steps "$WZ"); total=$(wc -w <<< "$list")
+    for st in $list; do i=$((i + 1)); [[ "$st" == "$STEP" ]] && pos=$i; done
+    local head="[${pos}/${total}] "
+    local title=""
+    case "$WZ" in
+        ssh_create) title="BUAT AKUN SSH" ;;
+        xray_create) title="BUAT AKUN XRAY ${PROTO^^}" ;;
+        ssh_trial) title="TRIAL SSH" ;;
+        xray_trial) title="TRIAL XRAY ${PROTO^^}" ;;
+    esac
+    case "$STEP" in
+        user) n="👤 <b>Username:</b>
+<i>huruf, angka, _ atau - saja</i>" ;;
+        pass) n="🔑 <b>Password:</b>
+<i>tanpa spasi</i>" ;;
+        lip)  n="📶 <b>Limit IP:</b>
+<i>angka, 0 = unlimited</i>" ;;
+        qgb)  n="💾 <b>Limit Quota (GB):</b>
+<i>angka, 0 = unlimited</i>" ;;
+        days) n="📅 <b>Masa Aktif (hari):</b>
+<i>contoh: 30</i>" ;;
+        min)  n="⏱ <b>Menit:</b>
+<i>contoh: 10 atau 30 (limit IP 1, kuota 1GB)</i>" ;;
+    esac
+    curl -fsS --max-time 15 -X POST "${API}/sendMessage" -d "chat_id=${CUR_CHAT}" -d parse_mode=HTML \
+        --data-urlencode "text=<b>${title}</b>
+${head}${n}
+
+<i>/cancel untuk batal</i>" >/dev/null 2>&1 || true
+}
+wz_start() {   # wz_start tipe [proto]
+    WZ="$1"; PROTO="${2:-}"; F_user=""; F_pass=""; F_lip=""; F_qgb=""; F_days=""; F_min=""
+    STEP=$(wz_steps "$WZ" | awk '{print $1}')
+    wz_save; wz_ask
+}
+wz_input() {
+    local v="${1#"${1%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    wz_load
+    local err=""
+    case "$STEP" in
+        user)
+            if [[ ! "$v" =~ ^[a-zA-Z0-9_-]{1,32}$ ]]; then err="Username hanya huruf, angka, _ dan - (maks 32)."
+            elif [[ "$WZ" == ssh_create ]] && { id "$v" >/dev/null 2>&1 || grep -q "^${v}|" "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" 2>/dev/null; }; then err="User '$v' sudah ada."
+            elif [[ "$WZ" == xray_create ]] && grep -q "^${PROTO}|${v}|" "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null; then err="Akun ${PROTO} '$v' sudah ada."
+            else F_user="$v"; fi ;;
+        pass) if [[ -z "$v" || "$v" =~ [[:space:]] || ${#v} -gt 64 ]]; then err="Password tidak boleh kosong/berspasi (maks 64)."; else F_pass="$v"; fi ;;
+        lip)  if [[ "$v" =~ ^[0-9]{1,4}$ ]]; then F_lip="$v"; else err="Isi angka (0 = unlimited)."; fi ;;
+        qgb)  if [[ "$v" =~ ^[0-9]{1,5}$ ]]; then F_qgb="$v"; else err="Isi angka GB (0 = unlimited)."; fi ;;
+        days) if [[ "$v" =~ ^[0-9]{1,4}$ && "$v" -gt 0 ]]; then F_days="$v"; else err="Isi angka hari lebih dari 0."; fi ;;
+        min)  if [[ "$v" =~ ^[0-9]{1,5}$ && "$v" -gt 0 ]]; then F_min="$v"; else err="Isi angka menit lebih dari 0."; fi ;;
+    esac
+    if [[ -n "$err" ]]; then reply "❌ $err"; wz_ask; return; fi
+    local nxt
+    nxt=$(wz_steps "$WZ" | tr ' ' '\n' | awk -v c="$STEP" 'f{print; exit} $0==c{f=1}')
+    if [[ -n "$nxt" ]]; then STEP="$nxt"; wz_save; wz_ask; return; fi
+    STATE_CLEAR
+    wz_finish
+}
+
+# ----------------------------------------------------------- PROGRESS BAR
+tg_send_id() {   # kirim teks, cetak message_id
+    curl -fsS --max-time 15 -X POST "${API}/sendMessage" -d "chat_id=${CUR_CHAT}" -d parse_mode=HTML \
+        --data-urlencode "text=$1" 2>/dev/null | jq -r '.result.message_id // empty'
+}
+tg_edit() {   # tg_edit message_id teks
+    curl -fsS --max-time 15 -X POST "${API}/editMessageText" -d "chat_id=${CUR_CHAT}" -d "message_id=$1" \
+        -d parse_mode=HTML --data-urlencode "text=$2" >/dev/null 2>&1 || true
+}
+bar() {   # bar persen -> ▰▰▰▱▱ 100%
+    local p=$1 f=$(( $1 / 5 )) i out=""
+    for ((i = 0; i < 20; i++)); do [[ $i -lt $f ]] && out+="█" || out+="░"; done
+    printf '%s %3d%%' "$out" "$p"
+}
+run_progress() {   # run_progress label cmd...
+    local label="$1"; shift
+    local mid out pid pct=0
+    out=$(mktemp)
+    mid=$(tg_send_id "⚙️ <b>${label}</b>
+<code>$(bar 0)</code>")
+    "$@" > "$out" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        [[ $pct -lt 90 ]] && pct=$((pct + 15))
+        [[ -n "$mid" ]] && tg_edit "$mid" "⚙️ <b>${label}</b>
+<code>$(bar "$pct")</code>"
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null
+    while [[ $pct -lt 100 ]]; do
+        pct=$((pct + 20)); [[ $pct -gt 100 ]] && pct=100
+        [[ -n "$mid" ]] && tg_edit "$mid" "⚙️ <b>${label}</b>
+<code>$(bar "$pct")</code>"
+        sleep 0.7
+    done
+    [[ -n "$mid" ]] && tg_edit "$mid" "⏳ <b>Tunggu sebentar...</b>
+Akun sedang disiapkan"
+    sleep 1
+    local res; res=$(strip_ansi < "$out"); rm -f "$out"
+    reply "${res:-(kosong)}"
+    [[ -n "$mid" ]] && tg_edit "$mid" "✅ <b>${label} selesai</b>"
+}
+wz_finish() {
+    local u pw
+    case "$WZ" in
+        ssh_create) run_progress "Membuat akun SSH ${F_user}" "$SSHM" add "$F_user" "$F_pass" "$F_days" d "$F_lip" "$F_qgb" ;;
+        xray_create) run_progress "Membuat akun ${PROTO^^} ${F_user}" "$XRAYM" add "$PROTO" "$F_user" "$F_days" d "$F_lip" "$F_qgb" ;;
+        ssh_trial) u="trial-$(rand4)"; pw="$(rand8)"
+            run_progress "Membuat trial SSH ${F_min} menit" "$SSHM" add "$u" "$pw" "$F_min" m 1 1 ;;
+        xray_trial) u="trial-$(rand4)"
+            run_progress "Membuat trial ${PROTO^^} ${F_min} menit" "$XRAYM" add "$PROTO" "$u" "$F_min" m 1 1 ;;
+    esac
+}
+
+# callback dari tombol: cb "data"
+cb() {
+    local d="$1" a b c e
+    IFS=':' read -r a b c e <<< "$d"
+    case "$a" in
+        m) STATE_CLEAR; case "$b" in main) main_menu ;; ssh) ssh_menu ;; xray) xray_home ;; other) other_menu ;; esac ;;
+        a) case "$b" in
+               status) handle /status ;;
+               help) handle /help ;;
+               *) handle "/$b" ;;
+           esac ;;
+        w) STATE_CLEAR; wz_start "$b" ;;
+        xm) STATE_CLEAR; proto_home "$b" ;;
+        xc) check_users_text xray "$b" ;;
+        xl) handle /xray_list "$b" ;;
+        xs) STATE_CLEAR; wz_start "xray_$b" "$c" ;;
+        ul) user_list "$b" "$c" ;;
+        up) user_pick "$b" "$c" "$e" ;;
+        ot) STATE_CLEAR
+            case "$b" in
+                backup) prompt "/do_backup" "Masukkan password untuk mengenkripsi file backup (tanpa spasi):" ;;
+                restore) prompt "/do_restore" "Kirim URL (atau path file lokal) + password backup:
+Contoh: https://domain/backup/xxx/backup.tar.gz passwordku" ;;
+                restart) run_progress "Merestart semua service" do_restart_services ;;
+                reboot) send_kb "⚠️ <b>Konfirmasi Reboot Server</b>
+Semua koneksi akan terputus sementara (±1-2 menit). Lanjut?" "$(kb 2 <<'EOF'
+✅ Ya, Reboot|ot:reboot_ok
+❌ Batal|m:other
+EOF
+)" ;;
+                reboot_ok) reply_plain "🔄 <b>Server sedang direboot...</b>
+Bot akan aktif kembali setelah server menyala."
+                    (sleep 2; reboot) >/dev/null 2>&1 & ;;
+            esac ;;
+        s) case "$c" in
+               d) handle /ssh_detail "$b"; account_actions ssh "$b" ;;
+               l) handle /ssh_lock "$b" ;;
+               u) handle /ssh_unlock "$b" ;;
+               r) prompt "/ssh_renew $b" "Kirim: <hari> [kuotaGB] untuk $b
+Contoh: 30 atau 30 50" ;;
+               i) prompt "/ssh_ip $b" "Kirim Limit IP baru untuk SSH $b (angka, 0 = unlimited):" ;;
+               q) prompt "/ssh_quota $b" "Kirim Limit Quota baru untuk SSH $b (GB, 0 = unlimited, atau +50 untuk tambah 50GB):" ;;
+               x) send_kb "Hapus akun SSH <b>${b}</b>?" "$(kb 2 <<EOF
+✅ Ya, hapus|s:${b}:xx
+❌ Batal|s:${b}:d
+EOF
+)" ;;
+               xx) handle /ssh_del "$b" ;;
+           esac ;;
+        x) case "$e" in
+               d) handle /xray_detail "$b" "$c"; account_actions xray "$b" "$c" ;;
+               l) handle /xray_lock "$b" "$c" ;;
+               u) handle /xray_unlock "$b" "$c" ;;
+               r) prompt "/xray_renew $b $c" "Kirim: <hari> [kuotaGB] untuk ${b^^} $c
+Contoh: 30 atau 30 50" ;;
+               i) prompt "/xray_ip $b $c" "Kirim Limit IP baru untuk ${b^^} $c (angka, 0 = unlimited):" ;;
+               q) prompt "/xray_quota $b $c" "Kirim Limit Quota baru untuk ${b^^} $c (GB, 0 = unlimited, atau +50 untuk tambah 50GB):" ;;
+               x) send_kb "Hapus akun Xray <b>${b} ${c}</b>?" "$(kb 2 <<EOF
+✅ Ya, hapus|x:${b}:${c}:xx
+❌ Batal|x:${b}:${c}:d
+EOF
+)" ;;
+               xx) handle /xray_del "$b" "$c" ;;
+           esac ;;
+    esac
+}
+
+handle() {
+    local cmd="$1"; shift
+    cmd="${cmd%%@*}"
+    case "$cmd" in
+        /start|/menu) STATE_CLEAR; main_menu ;;
+        /help) reply "$HELP" ;;
+        /cancel) STATE_CLEAR; reply "Dibatalkan." ;;
+        /id) reply "Chat ID Anda: ${CUR_CHAT}" ;;
+        /status) status_page ;;
+        /speedtest) speedtest_page ;;
+        /other) STATE_CLEAR; other_menu ;;
+        /do_backup) [[ -n "${1:-}" ]] || { reply "Password backup tidak boleh kosong."; return; }; do_backup "$1" ;;
+        /do_restore) [[ -n "${1:-}" ]] || { reply "Format: <url_atau_path> [password]"; return; }; do_restore "$1" "${2:-}" ;;
+        /ssh_create)
+            num "${3:-}" && [[ -n "${1:-}" && -n "${2:-}" && "$3" -gt 0 ]] || { reply "Format: /ssh_create user pass hari [limitip] [kuotaGB]"; return; }
+            run "$SSHM" add "$1" "$2" "$3" d "${4:-0}" "${5:-0}" ;;
+        /ssh_trial)
+            local m="${1:-60}"; num "$m" && [[ "$m" -gt 0 ]] || m=60
+            run "$SSHM" add "trial-$(rand4)" "$(rand8)" "$m" m 2 0 ;;
+        /ssh_check) check_users_text ssh ;;
+        /ssh_list) run "$SSHM" list ;;
+        /ssh_detail) [[ -n "${1:-}" ]] || { reply "Format: /ssh_detail user"; return; }; run "$SSHM" details "$1" ;;
+        /ssh_lock) [[ -n "${1:-}" ]] || { reply "Format: /ssh_lock user"; return; }; run "$SSHM" lock "$1" ;;
+        /ssh_unlock) [[ -n "${1:-}" ]] || { reply "Format: /ssh_unlock user"; return; }; run "$SSHM" unlock "$1" ;;
+        /ssh_renew) num "${2:-}" && [[ -n "${1:-}" ]] || { reply "Format: /ssh_renew user hari [kuotaGB]"; return; }; run "$SSHM" renew "$1" "$2" "${3:-}" ;;
+        /ssh_ip) num "${2:-}" && [[ -n "${1:-}" ]] || { reply "Format: /ssh_ip user limitip"; return; }; run "$SSHM" edit-ip "$1" "$2" ;;
+        /ssh_quota) [[ -n "${1:-}" && "${2:-}" =~ ^\+?[0-9]+$ ]] || { reply "Format: /ssh_quota user gb|+gb"; return; }; run "$SSHM" edit-quota "$1" "$2" ;;
+        /ssh_del) [[ -n "${1:-}" ]] || { reply "Format: /ssh_del user"; return; }; run "$SSHM" del "$1" ;;
+        /xray_create)
+            num "${3:-}" && [[ -n "${1:-}" && -n "${2:-}" && "$3" -gt 0 ]] || { reply "Format: /xray_create proto user hari [limitip] [kuotaGB]"; return; }
+            run "$XRAYM" add "$1" "$2" "$3" d "${4:-0}" "${5:-0}" ;;
+        /xray_trial)
+            [[ -n "${1:-}" ]] || { reply "Format: /xray_trial proto [menit=60]"; return; }
+            local xm="${2:-60}"; num "$xm" && [[ "$xm" -gt 0 ]] || xm=60
+            run "$XRAYM" add "$1" "trial-$(rand4)" "$xm" m 2 0 ;;
+        /xray_check) check_users_text xray "${1:-}" ;;
+        /xray_list) run "$XRAYM" list "${1:-}" ;;
+        /xray_detail) [[ -n "${2:-}" ]] || { reply "Format: /xray_detail proto user"; return; }; run "$XRAYM" details "$1" "$2" ;;
+        /xray_lock) [[ -n "${2:-}" ]] || { reply "Format: /xray_lock proto user"; return; }; run "$XRAYM" lock "$1" "$2" ;;
+        /xray_unlock) [[ -n "${2:-}" ]] || { reply "Format: /xray_unlock proto user"; return; }; run "$XRAYM" unlock "$1" "$2" ;;
+        /xray_renew) num "${3:-}" && [[ -n "${2:-}" ]] || { reply "Format: /xray_renew proto user hari [kuotaGB]"; return; }; run "$XRAYM" renew "$1" "$2" "$3" "${4:-}" ;;
+        /xray_ip) num "${3:-}" && [[ -n "${2:-}" ]] || { reply "Format: /xray_ip proto user limitip"; return; }; run "$XRAYM" edit-ip "$1" "$2" "$3" ;;
+        /xray_quota) [[ -n "${2:-}" && "${3:-}" =~ ^\+?[0-9]+$ ]] || { reply "Format: /xray_quota proto user gb|+gb"; return; }; run "$XRAYM" edit-quota "$1" "$2" "$3" ;;
+        /xray_del) [[ -n "${2:-}" ]] || { reply "Format: /xray_del proto user"; return; }; run "$XRAYM" del "$1" "$2" ;;
+        *) reply "Perintah tidak dikenal. Ketik /help" ;;
+    esac
+}
+
+echo "tg-bot berjalan (admin ${TG_CHAT_ID})"
+is_admin() { [[ ",${TG_CHAT_ID// /}," == *",$1,"* ]]; }
+while true; do
+    expire_states
+    resp=$(curl -fsS --max-time 20 "${API}/getUpdates" -d "offset=${OFFSET}" -d timeout=10 \
+        -d 'allowed_updates=["message","callback_query"]' 2>/dev/null) || { sleep 5; continue; }
+    [[ -n "$resp" ]] || { sleep 2; continue; }
+    while IFS=$'\t' read -r uid kind cid cbid text; do
+        [[ -n "$uid" ]] || continue
+        OFFSET=$((uid + 1)); echo "$OFFSET" > "$OFFSET_FILE"
+        is_admin "$cid" || continue
+        CUR_CHAT="$cid"
+        if [[ "$kind" == "c" ]]; then
+            curl -fsS --max-time 8 "${API}/answerCallbackQuery" -d "callback_query_id=${cbid}" >/dev/null 2>&1 || true
+            cb "$text"
+        elif [[ "$text" == /* ]]; then
+            read -r -a ARGS <<< "$text"
+            handle "${ARGS[@]}"
+        elif [[ "$text" == "☰ Menu" || "$text" == "📊 Status" || "$text" == "🚀 Speedtest" || "$text" == "⚙️ Other Setting" ]]; then
+            STATE_CLEAR
+            case "$text" in
+                "☰ Menu") main_menu ;;
+                "📊 Status") handle /status ;;
+                "🚀 Speedtest") handle /speedtest ;;
+                "⚙️ Other Setting") other_menu ;;
+            esac
+        elif state_expired; then
+            STATE_CLEAR
+            reply "⏰ Waktu habis (${STATE_TTL} detik tanpa balasan). Proses dibatalkan. Ketik /menu untuk mulai lagi."
+        elif [[ -f "$(STATE_FILE)" ]]; then
+            if head -c 3 "$(STATE_FILE)" | grep -q '^WZ='; then
+                wz_input "$text"
+            else
+                pending=$(cat "$(STATE_FILE)"); STATE_CLEAR
+                read -r -a ARGS <<< "$pending $text"
+                handle "${ARGS[@]}"
+            fi
+        fi
+    done < <(printf '%s' "$resp" | jq -r '.result[]? |
+        if .callback_query then [.update_id, "c", (.callback_query.from.id|tostring), .callback_query.id, (.callback_query.data // "")]
+        elif .message.text then [.update_id, "m", (.message.chat.id|tostring), "-", (.message.text|gsub("[\\t\\n]";" "))]
+        else empty end | @tsv' 2>/dev/null)
+    last=$(printf '%s' "$resp" | jq -r '[.result[]?.update_id] | max // empty' 2>/dev/null)
+    [[ -n "$last" && "$last" -ge "$OFFSET" ]] && { OFFSET=$((last + 1)); echo "$OFFSET" > "$OFFSET_FILE"; }
+done

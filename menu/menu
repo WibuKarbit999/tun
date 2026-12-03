@@ -971,66 +971,133 @@ menu_bug_config() {
 
 menu_bot_telegram() {
     local tg_conf="/etc/tunnel/tg-bot.conf"
-    local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
-    # shellcheck disable=SC1090
-    [[ -f "$tg_conf" ]] && source "$tg_conf"
-    clear
-    print_dbl
-    print_center "[ BOT TELEGRAM NOTIFICATION ]" "$TH"
-    print_dbl
-    echo -e "  Status  : $([[ "${TG_ENABLED:-0}" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
-    echo -e "  Token   : ${TH}$([[ -n "$TG_TOKEN" ]] && echo "${TG_TOKEN:0:12}***" || echo "belum diatur")${NC}"
-    echo -e "  Chat ID : ${TH}${TG_CHAT_ID:-belum diatur}${NC}"
-    print_sgl
-    echo "  [1] Atur Bot Token & Chat ID"
-    echo "  [2] Aktif/Nonaktifkan Notifikasi"
-    echo "  [3] Kirim Pesan Test"
-    echo "  [0] Kembali"
-    echo ""
-    read -rp "Pilih [0-3]: " TOPT
-    case "$TOPT" in
-        1)
-            read -rp "Bot Token : " NTOK
-            read -rp "Chat ID   : " NCID
-            if [[ -n "$NTOK" && -n "$NCID" ]]; then
-                cat > "$tg_conf" << EOF
-TG_TOKEN="${NTOK}"
-TG_CHAT_ID="${NCID}"
-TG_ENABLED=1
-EOF
-                chmod 600 "$tg_conf"
-                echo -e "${GR}[+] Konfigurasi Bot Telegram tersimpan.${NC}"
-            else
-                echo -e "${RD}[-] Token dan Chat ID tidak boleh kosong.${NC}"
-            fi
-            pause_enter
-            ;;
-        2)
-            TG_ENABLED=$(( 1 - ${TG_ENABLED:-0} ))
+    while true; do
+        local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0 bot_user="" svc
+        # shellcheck disable=SC1090
+        [[ -f "$tg_conf" ]] && source "$tg_conf"
+        svc=$(systemctl is-active tg-bot 2>/dev/null || true)
+        clear
+        print_dbl
+        print_center "[ BOT TELEGRAM ]" "$TH"
+        print_dbl
+        echo -e "  Status Notif : $([[ "${TG_ENABLED:-0}" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+        echo -e "  Service Bot  : $([[ "$svc" == "active" ]] && echo -e "${GR}running${NC}" || echo -e "${RD}${svc:-mati}${NC}")"
+        echo -e "  Bot Token    : ${TH}$([[ -n "$TG_TOKEN" ]] && echo "${TG_TOKEN:0:10}***" || echo "belum diatur")${NC}"
+        echo -e "  Admin ID     : ${TH}${TG_CHAT_ID:-belum diatur}${NC}"
+        print_sgl
+        echo "  Token dari @BotFather. Admin ID = ID Telegram Anda"
+        echo "  (cek via @userinfobot, atau pakai opsi [2] auto-deteksi)."
+        echo "  Hanya Admin ID yang bisa memakai bot & menerima notifikasi."
+        print_sgl
+        echo "  [1] Atur Bot Token"
+        echo "  [2] Atur Admin ID (manual / auto-deteksi)"
+        echo "  [3] Aktif/Nonaktifkan Bot & Notifikasi"
+        echo "  [4] Kirim Pesan Test"
+        echo "  [5] Restart Bot Panel"
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-5]: " TOPT
+        write_tg() {
             cat > "$tg_conf" << EOF
 TG_TOKEN="${TG_TOKEN}"
 TG_CHAT_ID="${TG_CHAT_ID}"
 TG_ENABLED=${TG_ENABLED}
 EOF
             chmod 600 "$tg_conf"
-            echo -e "${GR}[+] Status Bot Telegram diperbarui.${NC}"
-            sleep 1
-            ;;
-        3)
-            if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
-                local msg="Test dari ${SCRIPT_NAME} (${MY_IP})"
-                if curl -fsS --max-time 8 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-                    -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${msg}" >/dev/null 2>&1; then
-                    echo -e "${GR}[+] Pesan test berhasil dikirim!${NC}"
-                else
-                    echo -e "${RD}[-] Gagal mengirim pesan (cek token/chat ID/koneksi).${NC}"
-                fi
+        }
+        apply_tg() {
+            if [[ "$TG_ENABLED" -eq 1 && -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+                systemctl daemon-reload >/dev/null 2>&1
+                systemctl enable tg-bot >/dev/null 2>&1; systemctl restart tg-bot >/dev/null 2>&1
             else
-                echo -e "${YL}[!] Atur Token dan Chat ID terlebih dahulu.${NC}"
+                systemctl disable --now tg-bot >/dev/null 2>&1
             fi
-            pause_enter
-            ;;
-    esac
+        }
+        case "$TOPT" in
+            1)
+                read -rp "Bot Token (dari @BotFather): " NTOK
+                NTOK="${NTOK//[[:space:]]/}"
+                if [[ -z "$NTOK" ]]; then
+                    echo -e "${RD}[-] Token tidak boleh kosong.${NC}"
+                elif bot_user=$(curl -fsS --max-time 8 "https://api.telegram.org/bot${NTOK}/getMe" 2>/dev/null | jq -er '.result.username'); then
+                    TG_TOKEN="$NTOK"; [[ -n "$TG_CHAT_ID" ]] && TG_ENABLED=1
+                    write_tg; apply_tg
+                    echo -e "${GR}[+] Token valid: @${bot_user}. Kirim /start ke bot tersebut.${NC}"
+                else
+                    echo -e "${RD}[-] Token tidak valid / tidak ada koneksi.${NC}"
+                fi
+                pause_enter ;;
+            2)
+                if [[ -z "$TG_TOKEN" ]]; then
+                    echo -e "${YL}[!] Atur Bot Token terlebih dahulu.${NC}"; pause_enter; continue
+                fi
+                echo "  [a] Manual (bisa banyak admin, pisah koma: 123,456)"
+                echo "  [b] Auto-deteksi (kirim pesan ke bot dulu)"
+                read -rp "Pilih [a/b]: " AM
+                NCID=""
+                if [[ "$AM" == "b" ]]; then
+                    echo -e "  Kirim pesan apa saja (mis. /start) ke bot Anda sekarang..."
+                    local i resp
+                    for i in $(seq 1 12); do
+                        resp=$(curl -fsS --max-time 8 "https://api.telegram.org/bot${TG_TOKEN}/getUpdates" 2>/dev/null || true)
+                        NCID=$(printf '%s' "$resp" | jq -r '[.result[]? | select(.message.chat.type=="private") | .message.chat.id] | last // empty' 2>/dev/null)
+                        [[ -n "$NCID" ]] && break
+                        sleep 5
+                    done
+                    [[ -n "$NCID" ]] && echo -e "  Terdeteksi Admin ID: ${GR}${NCID}${NC}" || echo -e "${RD}[-] Tidak ada pesan masuk (60 dtk).${NC}"
+                else
+                    read -rp "Admin ID (angka, pisah koma): " NCID
+                    NCID="${NCID//[[:space:]]/}"
+                    [[ "$NCID" =~ ^-?[0-9]+(,-?[0-9]+)*$ ]] || { echo -e "${RD}[-] Format salah (harus angka).${NC}"; NCID=""; }
+                fi
+                if [[ -n "$NCID" ]]; then
+                    TG_CHAT_ID="$NCID"; TG_ENABLED=1
+                    write_tg; apply_tg
+                    echo -e "${GR}[+] Admin tersimpan, bot & notifikasi aktif.${NC}"
+                fi
+                pause_enter ;;
+            3)
+                if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]]; then
+                    echo -e "${YL}[!] Atur Token dan Admin ID terlebih dahulu.${NC}"; pause_enter; continue
+                fi
+                TG_ENABLED=$(( 1 - ${TG_ENABLED:-0} ))
+                write_tg; apply_tg
+                echo -e "${GR}[+] Bot & notifikasi $([[ "$TG_ENABLED" -eq 1 ]] && echo ON || echo OFF).${NC}"
+                sleep 1 ;;
+            4)
+                if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+                    local ok=1 cid
+                    for cid in ${TG_CHAT_ID//,/ }; do
+                        curl -fsS --max-time 8 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+                            -d "chat_id=${cid}" --data-urlencode "text=Test dari ${SCRIPT_NAME} (${MY_IP})" >/dev/null 2>&1 || ok=0
+                    done
+                    [[ $ok -eq 1 ]] && echo -e "${GR}[+] Pesan test terkirim!${NC}" || echo -e "${RD}[-] Gagal (cek token/admin ID; admin harus /start bot dulu).${NC}"
+                else
+                    echo -e "${YL}[!] Atur Token dan Admin ID terlebih dahulu.${NC}"
+                fi
+                pause_enter ;;
+            5)
+                if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]]; then
+                    echo -e "${YL}[!] Atur Token dan Admin ID terlebih dahulu.${NC}"
+                else
+                    echo "[*] Merestart Bot Panel..."
+                    rm -f /run/tg-bot.state.* 2>/dev/null
+                    systemctl daemon-reload >/dev/null 2>&1
+                    systemctl enable tg-bot >/dev/null 2>&1
+                    systemctl reset-failed tg-bot >/dev/null 2>&1
+                    systemctl restart tg-bot >/dev/null 2>&1
+                    sleep 2
+                    if systemctl is-active tg-bot >/dev/null 2>&1; then
+                        echo -e "${GR}[+] Bot Panel berhasil direstart (running).${NC}"
+                    else
+                        echo -e "${RD}[-] Bot Panel gagal jalan. Log terakhir:${NC}"
+                        journalctl -u tg-bot -n 8 --no-pager 2>/dev/null
+                    fi
+                fi
+                pause_enter ;;
+            0|"") return ;;
+        esac
+    done
 }
 
 menu_script_name() {
