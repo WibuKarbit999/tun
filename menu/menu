@@ -1525,7 +1525,7 @@ restore_sync_ssh_users() {
 backup_create() {
     clear
     print_dbl
-    print_center "[ BUAT BACKUP ENKRIPSI (URL + PASSWORD) ]" "$TH"
+    print_center "[ BACKUP DATA (URL + TELEGRAM + FILE LOKAL) ]" "$TH"
     print_dbl
     if ! command -v openssl >/dev/null 2>&1; then
         echo -e "${RD}[-] openssl tidak ditemukan. Install paket openssl terlebih dahulu.${NC}"
@@ -1537,26 +1537,26 @@ backup_create() {
         echo -e "${YL}[!] Peringatan: gagal update route /backup/ di Nginx. Cek config Nginx.${NC}"
     fi
 
-    local pw1="" pw2=""
+    local pw1="" pw2="" pw_auto=0
     echo -e "  ${DIM}Password dipakai untuk mengenkripsi file backup (AES-256).${NC}"
-    echo -e "  ${DIM}Simpan password baik-baik untuk restore di VPS ini / VPS lain.${NC}"
+    echo -e "  ${DIM}Tekan Enter langsung jika ingin Password Acak otomatis.${NC}"
     print_sgl
-    read -rsp "  Masukkan Password Backup : " pw1; echo ""
+    read -rsp "  Password Backup (Enter = Acak) : " pw1; echo ""
     if [[ -z "$pw1" ]]; then
-        echo -e "${RD}[-] Password tidak boleh kosong. Backup dibatalkan.${NC}"
-        pause_enter
-        return
-    fi
-    read -rsp "  Konfirmasi Password      : " pw2; echo ""
-    if [[ "$pw1" != "$pw2" ]]; then
-        unset pw1 pw2
-        echo -e "${RD}[-] Konfirmasi password tidak cocok. Backup dibatalkan.${NC}"
-        pause_enter
-        return
+        pw1=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)
+        pw_auto=1
+    else
+        read -rsp "  Konfirmasi Password            : " pw2; echo ""
+        if [[ "$pw1" != "$pw2" ]]; then
+            unset pw1 pw2
+            echo -e "${RD}[-] Konfirmasi password tidak cocok. Backup dibatalkan.${NC}"
+            pause_enter
+            return
+        fi
     fi
 
     local targets=() p
-    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/slowdns etc/udp-custom etc/issue.net etc/cron.d/tunnel-auto-reboot; do
+    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/slowdns etc/udp-custom etc/issue.net etc/cron.d/tunnel-auto-reboot etc/cron.d/tunnel-auto-backup; do
         [[ -e "/${p}" ]] && targets+=("$p")
     done
     if [[ ${#targets[@]} -eq 0 ]]; then
@@ -1579,7 +1579,8 @@ backup_create() {
     echo ""
     echo "[*] Mengarsipkan data tunnel (SSH, Xray, OpenVPN, Config, Usage)..."
     local tar_rc=0
-    tar -C / -czf "$tmp_tar" "${targets[@]}" 2>/dev/null || tar_rc=$?
+    tar -C / --exclude='etc/tunnel/auto-backup' --exclude='etc/tunnel/tg-inbox' --exclude='etc/tunnel/.last_autobackup_wib' \
+        -czf "$tmp_tar" "${targets[@]}" 2>/dev/null || tar_rc=$?
     if (( tar_rc > 1 )) || [[ ! -s "$tmp_tar" ]] || ! tar -tzf "$tmp_tar" >/dev/null 2>&1; then
         rm -f "$tmp_tar"
         unset pw1 pw2
@@ -1601,7 +1602,6 @@ backup_create() {
         return
     fi
     rm -f "$tmp_tar"
-    unset pw1 pw2
     chmod 644 "$out_file"
 
     size_b=$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)
@@ -1609,108 +1609,302 @@ backup_create() {
     url=$(backup_url_for "$uid" "$fname")
     dom=$(get_domain)
 
+    local tg_conf="/etc/tunnel/tg-bot.conf" TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0 tg_fid_out=""
+    # shellcheck disable=SC1090
+    [[ -f "$tg_conf" ]] && source "$tg_conf"
+    if [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+        echo "[*] Mengirim file backup ke Bot Telegram..."
+        local msg cid tg_resp tg_fid tg_mid new_msg
+        msg="💾 <b>BACKUP TUNNEL</b> (${SCRIPT_NAME} / ${dom})
+Waktu   : $(date +"%Y-%m-%d %H:%M:%S %Z")
+Ukuran  : ${size_h} (AES-256-CBC)
+ID File : <code>${uid}</code>"
+        [[ "$pw_auto" -eq 1 ]] && msg+="
+Password: <code>${pw1}</code>"
+        msg+="
+URL     : <code>${url}</code>"
+        [[ "$pw_auto" -eq 0 ]] && msg+="
+<i>(Password custom tidak dikirim demi keamanan)</i>"
+        for cid in ${TG_CHAT_ID//,/ }; do
+            tg_resp=$(curl -fsS --max-time 90 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendDocument" \
+                --form-string "chat_id=${cid}" \
+                -F "document=@${out_file}" \
+                --form-string "parse_mode=HTML" \
+                --form-string "caption=${msg}" 2>/dev/null || true)
+            if [[ -n "$tg_resp" ]] && jq -e '.ok == true' >/dev/null 2>&1 <<< "$tg_resp"; then
+                tg_fid=$(jq -r '.result.document.file_id // empty' <<< "$tg_resp" 2>/dev/null || true)
+                tg_mid=$(jq -r '.result.message_id // empty' <<< "$tg_resp" 2>/dev/null || true)
+                [[ -n "$tg_fid" && -z "$tg_fid_out" ]] && tg_fid_out="$tg_fid"
+                if [[ -n "$tg_fid" && -n "$tg_mid" ]]; then
+                    new_msg="${msg/ID File :/ID TG   : <code>${tg_fid}</code>
+ID File :}"
+                    curl -fsS --max-time 15 -X POST "https://api.telegram.org/bot${TG_TOKEN}/editMessageCaption" \
+                        -d "chat_id=${cid}" -d "message_id=${tg_mid}" -d "parse_mode=HTML" \
+                        --data-urlencode "caption=${new_msg}" >/dev/null 2>&1 || true
+                fi
+            fi
+        done
+    fi
+
     echo ""
     print_dbl
     print_center "[ BACKUP BERHASIL DIBUAT ]" "$GR"
     print_dbl
-    echo -e "  ${DIM}URL Backup :${NC}"
-    echo -e "  ${TH}${url}${NC}"
-    echo ""
+    echo -e "  ${DIM}URL Backup :${NC} ${TH}${url}${NC}"
     echo -e "  ${DIM}File Lokal :${NC} ${WH}${out_file}${NC}"
+    echo -e "  ${DIM}ID File    :${NC} ${TH}${uid}${NC}"
+    if [[ -n "$tg_fid_out" ]]; then
+        echo -e "  ${DIM}ID TG      :${NC} ${GR}${tg_fid_out}${NC}"
+    elif [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
+        echo -e "  ${DIM}Telegram   :${NC} ${YL}Gagal kirim (cek koneksi/token)${NC}"
+    else
+        echo -e "  ${DIM}Telegram   :${NC} ${DIM}Belum diatur (atur di menu [05])${NC}"
+    fi
+    [[ "$pw_auto" -eq 1 ]] && echo -e "  ${DIM}Password   :${NC} ${YL}${pw1}${NC}"
     echo -e "  ${DIM}Ukuran     :${NC} ${WH}${size_h}${NC}"
     echo -e "  ${DIM}Waktu      :${NC} ${WH}$(date +"%Y-%m-%d %H:%M:%S %Z")${NC}"
-    echo -e "  ${DIM}Enkripsi   :${NC} ${GR}AES-256-CBC (PBKDF2 + Password Custom)${NC}"
+    echo -e "  ${DIM}Enkripsi   :${NC} ${GR}AES-256-CBC (PBKDF2)${NC}"
     if [[ -z "$dom" || "$dom" == "$MY_IP" || "$dom" == "yourdomain.com" ]]; then
         echo -e "  ${YL}[!] Domain belum dipasang, URL memakai IP (HTTP).${NC}"
     fi
-    print_sgl
-    echo -e "  ${WH}Cara Restore di VPS Lain:${NC}"
-    echo "  1. Buka menu -> [07] Backup & Restore -> [2] Restore Backup"
-    echo "  2. Masukkan URL Backup di atas + Password yang dibuat tadi"
-    echo "  3. Setelah selesai pindah, hapus backup lewat menu [4] demi keamanan."
     print_dbl
-
-    local tg_conf="/etc/tunnel/tg-bot.conf" TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
-    # shellcheck disable=SC1090
-    [[ -f "$tg_conf" ]] && source "$tg_conf"
-    if [[ "${TG_ENABLED:-0}" -eq 1 && -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]]; then
-        echo ""
-        read -rp "  Kirim link backup (tanpa password) ke Telegram? [y/N]: " SEND_TG
-        if [[ "$SEND_TG" =~ ^[Yy]$ ]]; then
-            local msg
-            msg="Backup Tunnel (${SCRIPT_NAME} / ${dom})
-Waktu : $(date +"%Y-%m-%d %H:%M:%S %Z")
-Ukuran: ${size_h}
-URL   : ${url}
-(Password tidak dikirim demi keamanan)"
-            if curl -fsS --max-time 8 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-                -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${msg}" >/dev/null 2>&1; then
-                echo -e "  ${GR}[+] Link backup terkirim ke Telegram.${NC}"
-            else
-                echo -e "  ${YL}[!] Gagal mengirim ke Telegram.${NC}"
-            fi
-        fi
-    fi
+    unset pw1 pw2
     pause_enter
 }
 
-backup_restore() {
+tg_wait_backup_file() {
+    local tg_conf="/etc/tunnel/tg-bot.conf" TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    local inbox="/etc/tunnel/tg-inbox"
+    # shellcheck disable=SC1090
+    [[ -f "$tg_conf" ]] && source "$tg_conf"
+    if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]]; then
+        echo -e "${RD}[-] Bot Telegram belum diatur (atur di menu [05] Bot Telegram).${NC}" >&2
+        return 1
+    fi
+    mkdir -p "$inbox"; chmod 700 "$inbox"
+    local start_ts i f mtime
+    start_ts=$(date +%s)
+    if systemctl is-active --quiet tg-bot 2>/dev/null; then
+        echo -e "  ${TH}[*] Bot Telegram aktif. Silakan kirim/forward file backup (.tar.gz) ke bot sekarang...${NC}" >&2
+        echo -e "  ${DIM}Menunggu maksimal 60 detik (Ctrl+C batal)...${NC}" >&2
+        for i in $(seq 1 60); do
+            f=$(ls -1t "$inbox" 2>/dev/null | head -n1 || true)
+            if [[ -n "$f" && -f "${inbox}/${f}" ]]; then
+                mtime=$(stat -c '%Y' "${inbox}/${f}" 2>/dev/null || echo 0)
+                if (( mtime >= start_ts )); then
+                    echo "${inbox}/${f}"
+                    return 0
+                fi
+            fi
+            sleep 1
+        done
+    else
+        echo -e "  ${TH}[*] Menunggu file backup (.tar.gz) dikirim ke Bot Telegram (maks 60 detik)...${NC}" >&2
+        local api="https://api.telegram.org/bot${TG_TOKEN}" resp offset=0 last_id
+        resp=$(curl -fsS --max-time 8 "${api}/getUpdates" -d "offset=-1" 2>/dev/null || true)
+        last_id=$(jq -r '[.result[]?.update_id] | max // empty' <<< "$resp" 2>/dev/null || true)
+        [[ "$last_id" =~ ^[0-9]+$ ]] && offset=$((last_id + 1))
+        for i in $(seq 1 12); do
+            resp=$(curl -fsS --max-time 8 "${api}/getUpdates" -d "offset=${offset}" -d "timeout=4" 2>/dev/null || true)
+            [[ -z "$resp" ]] && { sleep 1; continue; }
+            local uid cid fid fname fjson fpath dl_file safe_name
+            while IFS=$'\t' read -r uid cid fid fname; do
+                [[ -n "$uid" ]] || continue
+                offset=$((uid + 1))
+                [[ ",${TG_CHAT_ID// /}," == *",${cid},"* ]] || continue
+                fjson=$(curl -fsS --max-time 15 "${api}/getFile" -d "file_id=${fid}" 2>/dev/null || true)
+                fpath=$(jq -r '.result.file_path // empty' <<< "$fjson" 2>/dev/null || true)
+                [[ -n "$fpath" ]] || continue
+                safe_name=$(printf '%s' "$fname" | tr -cd 'A-Za-z0-9._-')
+                [[ -z "$safe_name" ]] && safe_name="tg-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+                dl_file="${inbox}/${safe_name}"
+                [[ -e "$dl_file" ]] && dl_file="${inbox}/$(date +%Y%m%d-%H%M%S)-${safe_name}"
+                if curl -fsS --max-time 120 -o "$dl_file" "https://api.telegram.org/file/bot${TG_TOKEN}/${fpath}" 2>/dev/null && [[ -s "$dl_file" ]]; then
+                    chmod 600 "$dl_file"
+                    echo "$dl_file"
+                    return 0
+                fi
+            done < <(jq -r '.result[]? | select(.message.document != null) | [.update_id, (.message.chat.id|tostring), .message.document.file_id, (.message.document.file_name // "backup.tar.gz")] | @tsv' <<< "$resp" 2>/dev/null || true)
+            last_id=$(jq -r '[.result[]?.update_id] | max // empty' <<< "$resp" 2>/dev/null || true)
+            [[ "$last_id" =~ ^[0-9]+$ && "$last_id" -ge "$offset" ]] && offset=$((last_id + 1))
+            sleep 1
+        done
+    fi
+    echo -e "${RD}[-] Tidak ada file backup yang diterima dalam 60 detik.${NC}" >&2
+    return 1
+}
+
+backup_restore_url() {
     clear
     print_dbl
-    print_center "[ RESTORE BACKUP (URL / FILE LOKAL) ]" "$TH"
+    print_center "[ RESTORE DATA (URL) ]" "$TH"
     print_dbl
     echo -e "  ${DIM}Masukkan URL backup dari VPS asal (https://domain/backup/...)${NC}"
-    echo -e "  ${DIM}atau path file lokal (mis. /var/www/backup/... atau /root/backup-tunnel.tar.gz).${NC}"
     print_sgl
     local src=""
-    read -rp "  URL / Path File Backup : " src
-    src="${src#"${src%%[![:space:]]*}"}"
-    src="${src%"${src##*[![:space:]]}"}"
-    src="${src#\"}"; src="${src%\"}"
-    src="${src#\'}"; src="${src%\'}"
-    if [[ -z "$src" ]]; then
-        echo -e "${YL}[!] Input kosong, restore dibatalkan.${NC}"
-        pause_enter
-        return
+    read -rp "  URL Backup : " src
+    src="${src#"${src%%[![:space:]]*}"}"; src="${src%"${src##*[![:space:]]}"}"
+    src="${src#\"}"; src="${src%\"}"; src="${src#\'}"; src="${src%\'}"
+    if [[ ! "$src" =~ ^https?:// ]]; then
+        echo -e "${RD}[-] URL harus diawali http:// atau https://.${NC}"
+        pause_enter; return
     fi
-
-    local tmpd dl_file dec_file stage_dir
-    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX)
-    chmod 700 "$tmpd"
+    local tmpd dl_file
+    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX); chmod 700 "$tmpd"
     dl_file="${tmpd}/download.bak"
-    dec_file="${tmpd}/archive.tar.gz"
-    stage_dir="${tmpd}/stage"
-    mkdir -p "$stage_dir"
-
-    if [[ "$src" =~ ^https?:// ]]; then
-        echo ""
-        echo "[*] Mengunduh file backup dari URL..."
-        local rc=0
-        curl -fSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || rc=$?
-        if [[ $rc -eq 60 ]]; then
-            echo -e "${YL}[!] Sertifikat SSL server asal tidak terverifikasi (self-signed).${NC}"
-            read -rp "  Lanjut unduh tanpa verifikasi SSL (-k)? [y/N]: " INSEC
-            if [[ "$INSEC" =~ ^[Yy]$ ]]; then
-                rc=0
-                curl -fkSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || rc=$?
-            fi
+    echo ""
+    echo "[*] Mengunduh file backup dari URL..."
+    local rc=0
+    curl -fSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || rc=$?
+    if [[ $rc -eq 60 ]]; then
+        echo -e "${YL}[!] Sertifikat SSL server asal tidak terverifikasi (self-signed).${NC}"
+        read -rp "  Lanjut unduh tanpa verifikasi SSL (-k)? [y/N]: " INSEC
+        if [[ "$INSEC" =~ ^[Yy]$ ]]; then
+            rc=0
+            curl -fkSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || rc=$?
         fi
-        if [[ $rc -ne 0 || ! -s "$dl_file" ]]; then
-            rm -rf "$tmpd"
-            echo -e "${RD}[-] Gagal mengunduh backup dari URL (exit ${rc}). Cek URL/koneksi.${NC}"
-            pause_enter
-            return
-        fi
-        echo -e "${GR}[+] File terunduh ($(fmt_bytes_human "$(stat -c '%s' "$dl_file" 2>/dev/null || echo 0)")).${NC}"
-    else
-        if [[ ! -f "$src" ]]; then
-            rm -rf "$tmpd"
-            echo -e "${RD}[-] File lokal tidak ditemukan: ${src}${NC}"
-            pause_enter
-            return
-        fi
-        cp "$src" "$dl_file"
     fi
+    if [[ $rc -ne 0 || ! -s "$dl_file" ]]; then
+        rm -rf "$tmpd"
+        echo -e "${RD}[-] Gagal mengunduh backup dari URL (exit ${rc}). Cek URL/koneksi.${NC}"
+        pause_enter; return
+    fi
+    echo -e "${GR}[+] File terunduh ($(fmt_bytes_human "$(stat -c '%s' "$dl_file" 2>/dev/null || echo 0)")).${NC}"
+    backup_restore_apply "$dl_file" "$tmpd"
+}
+
+backup_restore_telegram() {
+    clear
+    print_dbl
+    print_center "[ RESTORE DATA (TELEGRAM FILE) ]" "$TH"
+    print_dbl
+    local tg_files=() f sz_h
+    if [[ -d /etc/tunnel/tg-inbox ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && tg_files+=("$f")
+        done < <(ls -1t /etc/tunnel/tg-inbox/* 2>/dev/null | head -n 8 || true)
+    fi
+    if [[ ${#tg_files[@]} -gt 0 ]]; then
+        echo -e "  ${WH}File dari inbox Bot Telegram:${NC}"
+        local i
+        for i in "${!tg_files[@]}"; do
+            f="${tg_files[$i]}"
+            sz_h=$(fmt_bytes_human "$(stat -c '%s' "$f" 2>/dev/null || echo 0)")
+            echo -e "  ${TH}[$((i + 1))]${NC} ${WH}$(basename "$f")${NC} ${DIM}(${sz_h})${NC}"
+        done
+        print_sgl
+    fi
+    echo -e "  ${DIM}• Masukkan nomor [1-${#tg_files[@]}] untuk file di atas${NC}"
+    echo -e "  ${DIM}• Ketik ${WH}tg${DIM} untuk kirim/forward file baru ke Bot Telegram (tunggu 60 dtk)${NC}"
+    echo -e "  ${DIM}• Atau tempel ${WH}ID TG${DIM} / ${WH}ID File${DIM} dari caption Telegram${NC}"
+    print_sgl
+    local src=""
+    read -rp "  Pilihan / tg / ID TG / ID File : " src
+    src="${src#"${src%%[![:space:]]*}"}"; src="${src%"${src##*[![:space:]]}"}"
+    [[ -z "$src" ]] && { echo -e "${YL}[!] Input kosong.${NC}"; pause_enter; return; }
+
+    local tmpd dl_file
+    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX); chmod 700 "$tmpd"
+    dl_file="${tmpd}/download.bak"
+    if [[ "$src" =~ ^[0-9]+$ && "$src" -ge 1 && "$src" -le ${#tg_files[@]} ]]; then
+        cp "${tg_files[$((src - 1))]}" "$dl_file"
+    elif [[ "${src,,}" == "tg" ]]; then
+        local got; got=$(tg_wait_backup_file) || { rm -rf "$tmpd"; pause_enter; return; }
+        cp "$got" "$dl_file"
+    elif [[ "$src" =~ ^[a-zA-Z0-9_-]+$ && -d "${BACKUP_WEB_DIR}/${src}" ]]; then
+        local by_id
+        by_id=$(find "${BACKUP_WEB_DIR}/${src}" -maxdepth 1 -type f -name '*.tar.gz' 2>/dev/null | head -n1 || true)
+        if [[ -n "$by_id" && -f "$by_id" ]]; then
+            cp "$by_id" "$dl_file"
+            echo -e "${GR}[+] ID File ditemukan di server: $(basename "$by_id")${NC}"
+        else
+            rm -rf "$tmpd"; echo -e "${RD}[-] File untuk ID '${src}' tidak ditemukan.${NC}"; pause_enter; return
+        fi
+    elif [[ "$src" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+        local tg_conf="/etc/tunnel/tg-bot.conf" TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+        # shellcheck disable=SC1090
+        [[ -f "$tg_conf" ]] && source "$tg_conf"
+        if [[ -z "$TG_TOKEN" ]]; then
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] Bot Token belum diatur (menu [05] Bot Telegram).${NC}"
+            pause_enter; return
+        fi
+        echo "[*] Mengunduh file dari server Telegram..."
+        local fjson fpath
+        fjson=$(curl -fsS --max-time 15 "https://api.telegram.org/bot${TG_TOKEN}/getFile" -d "file_id=${src}" 2>/dev/null || true)
+        fpath=$(jq -r '.result.file_path // empty' <<< "$fjson" 2>/dev/null || true)
+        if [[ -n "$fpath" ]] && curl -fsS --max-time 120 -o "$dl_file" "https://api.telegram.org/file/bot${TG_TOKEN}/${fpath}" 2>/dev/null && [[ -s "$dl_file" ]]; then
+            echo -e "${GR}[+] File terunduh ($(fmt_bytes_human "$(stat -c '%s' "$dl_file" 2>/dev/null || echo 0)")).${NC}"
+        else
+            rm -rf "$tmpd"
+            echo -e "${RD}[-] Gagal mengunduh dari ID Telegram (cek ID / pastikan Bot Token sama).${NC}"
+            pause_enter; return
+        fi
+    else
+        rm -rf "$tmpd"
+        echo -e "${RD}[-] Pilihan atau ID Telegram tidak valid.${NC}"
+        pause_enter; return
+    fi
+    backup_restore_apply "$dl_file" "$tmpd"
+}
+
+backup_restore_local() {
+    clear
+    print_dbl
+    print_center "[ RESTORE DATA (FILE LOKAL) ]" "$TH"
+    print_dbl
+    local local_files=() local_tags=() f sz_h
+    if [[ -d /etc/tunnel/auto-backup ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && { local_files+=("$f"); local_tags+=("Auto"); }
+        done < <(ls -1t /etc/tunnel/auto-backup/*.tar.gz 2>/dev/null | head -n 5 || true)
+    fi
+    if [[ -d "$BACKUP_WEB_DIR" ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && { local_files+=("$f"); local_tags+=("Lokal/URL"); }
+        done < <(find "$BACKUP_WEB_DIR" -mindepth 2 -maxdepth 2 -type f -name '*.tar.gz' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- | head -n 8 || true)
+    fi
+    if [[ ${#local_files[@]} -gt 0 ]]; then
+        echo -e "  ${WH}File backup tersimpan di server:${NC}"
+        local i
+        for i in "${!local_files[@]}"; do
+            f="${local_files[$i]}"
+            sz_h=$(fmt_bytes_human "$(stat -c '%s' "$f" 2>/dev/null || echo 0)")
+            echo -e "  ${TH}[$((i + 1))]${NC} [${local_tags[$i]}] ${WH}$(basename "$f")${NC} ${DIM}(${sz_h})${NC}"
+        done
+        print_sgl
+    fi
+    echo -e "  ${DIM}• Masukkan nomor [1-${#local_files[@]}] untuk file di atas${NC}"
+    echo -e "  ${DIM}• Atau masukkan path lengkap (mis. /root/backup.tar.gz) / ID File lokal${NC}"
+    print_sgl
+    local src=""
+    read -rp "  Pilihan / Path / ID File : " src
+    src="${src#"${src%%[![:space:]]*}"}"; src="${src%"${src##*[![:space:]]}"}"
+    src="${src#\"}"; src="${src%\"}"; src="${src#\'}"; src="${src%\'}"
+    [[ -z "$src" ]] && { echo -e "${YL}[!] Input kosong.${NC}"; pause_enter; return; }
+
+    if [[ "$src" =~ ^[0-9]+$ && "$src" -ge 1 && "$src" -le ${#local_files[@]} ]]; then
+        src="${local_files[$((src - 1))]}"
+    elif [[ ! -f "$src" && "$src" =~ ^[a-zA-Z0-9_-]+$ && -d "${BACKUP_WEB_DIR}/${src}" ]]; then
+        local by_id
+        by_id=$(find "${BACKUP_WEB_DIR}/${src}" -maxdepth 1 -type f -name '*.tar.gz' 2>/dev/null | head -n1 || true)
+        [[ -n "$by_id" ]] && src="$by_id"
+    fi
+    if [[ ! -f "$src" ]]; then
+        echo -e "${RD}[-] File lokal tidak ditemukan: ${src}${NC}"
+        pause_enter; return
+    fi
+    local tmpd dl_file
+    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX); chmod 700 "$tmpd"
+    dl_file="${tmpd}/download.bak"
+    cp "$src" "$dl_file"
+    backup_restore_apply "$dl_file" "$tmpd"
+}
+
+backup_restore_apply() {
+    local dl_file="$1" tmpd="$2"
+    local dec_file="${tmpd}/archive.tar.gz" stage_dir="${tmpd}/stage"
+    mkdir -p "$stage_dir"
 
     local magic="" pw=""
     magic=$(head -c 8 "$dl_file" 2>/dev/null | tr -d '\0' || true)
@@ -1834,6 +2028,9 @@ backup_restore() {
     if [[ -f "${stage_dir}/etc/cron.d/tunnel-auto-reboot" ]]; then
         cp -a "${stage_dir}/etc/cron.d/tunnel-auto-reboot" /etc/cron.d/tunnel-auto-reboot
     fi
+    if [[ -f "${stage_dir}/etc/cron.d/tunnel-auto-backup" ]]; then
+        cp -a "${stage_dir}/etc/cron.d/tunnel-auto-backup" /etc/cron.d/tunnel-auto-backup
+    fi
     rm -rf "$tmpd"
 
     # Reload config & sinkronkan akun SSH Linux + Xray + OpenVPN + iptables
@@ -1931,36 +2128,114 @@ backup_delete() {
     pause_enter
 }
 
+menu_auto_backup() {
+    local bconf="/etc/tunnel/backup.conf" tg_conf="/etc/tunnel/tg-bot.conf"
+    while true; do
+        local AUTO_BACKUP_ENABLED=1 AUTO_BACKUP_TIME="22:00" AUTO_BACKUP_PASS="" AUTO_BACKUP_KEEP=5
+        local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0 last_run="Belum pernah"
+        # shellcheck disable=SC1090
+        [[ -f "$bconf" ]] && source "$bconf"
+        # shellcheck disable=SC1090
+        [[ -f "$tg_conf" ]] && source "$tg_conf"
+        AUTO_BACKUP_TIME="${AUTO_BACKUP_TIME:-22:00}"
+        [[ -f /etc/tunnel/.last_autobackup_wib ]] && last_run=$(cat /etc/tunnel/.last_autobackup_wib 2>/dev/null || echo "Belum pernah")
+
+        clear
+        print_dbl
+        print_center "[ AUTO BACKUP HARIAN KE TELEGRAM ]" "$TH"
+        print_dbl
+        echo -e "  Waktu WIB    : ${WH}$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S WIB')${NC}"
+        echo -e "  Jadwal Cron  : ${TH}Setiap hari pukul ${AUTO_BACKUP_TIME} WIB${NC}"
+        echo -e "  Status Auto  : $([[ "${AUTO_BACKUP_ENABLED:-1}" -eq 1 ]] && echo -e "${GR}ON${NC}" || echo -e "${RD}OFF${NC}")"
+        echo -e "  Bot Telegram : $([[ "${TG_ENABLED:-0}" -eq 1 && -n "$TG_TOKEN" && -n "$TG_CHAT_ID" ]] && echo -e "${GR}AKTIF${NC}" || echo -e "${RD}BELUM AKTIF (atur di menu [05])${NC}")"
+        echo -e "  Enkripsi     : $([[ -n "$AUTO_BACKUP_PASS" ]] && echo -e "${GR}AES-256 (Password tetap diatur)${NC}" || echo -e "${GR}ID File & Password Acak (dikirim di caption TG)${NC}")"
+        echo -e "  Terakhir     : ${DIM}${last_run}${NC}"
+        print_sgl
+        echo "  [1] Aktif/Nonaktifkan Auto Backup"
+        echo "  [2] Atur Jam Backup WIB (default 22:00)"
+        echo "  [3] Atur Password Tetap (kosong = mode password acak tiap hari)"
+        echo "  [4] Jalankan Backup Otomatis ke Telegram Sekarang (Test)"
+        echo "  [0] Kembali"
+        echo ""
+        read -rp "Pilih [0-4]: " ABOPT
+        case "$ABOPT" in
+            1)
+                /usr/local/bin/tunnel-backup set-auto toggle >/dev/null 2>&1 || true
+                echo -e "${GR}[+] Status Auto Backup diperbarui.${NC}"; sleep 1 ;;
+            2)
+                read -rp "Masukkan jam backup WIB (format HH:MM atau 0-23, default 22:00): " NTIME
+                if [[ -n "$NTIME" ]]; then
+                    if res=$(/usr/local/bin/tunnel-backup set-time "$NTIME" 2>&1); then
+                        echo -e "${GR}[+] Jadwal Auto Backup diubah ke ${res} WIB.${NC}"
+                    else
+                        echo -e "${RD}[-] ${res}${NC}"
+                    fi
+                fi
+                pause_enter ;;
+            3)
+                read -rsp "Masukkan Password Tetap (Enter = kembali ke mode Password Acak): " NPASS; echo ""
+                if [[ -z "$NPASS" ]]; then
+                    /usr/local/bin/tunnel-backup set-pass random >/dev/null 2>&1 || true
+                    echo -e "${GR}[+] Auto Backup diatur ke mode ID File & Password Acak.${NC}"
+                else
+                    /usr/local/bin/tunnel-backup set-pass "$NPASS" >/dev/null 2>&1 || true
+                    echo -e "${GR}[+] Password Tetap Auto Backup tersimpan.${NC}"
+                fi
+                unset NPASS
+                pause_enter ;;
+            4)
+                echo "[*] Membuat & mengirim backup ke Telegram..."
+                if /usr/local/bin/tunnel-backup auto; then
+                    echo -e "${GR}[+] Backup otomatis berhasil dikirim ke Telegram!${NC}"
+                else
+                    echo -e "${RD}[-] Gagal mengirim backup otomatis (cek Bot Telegram).${NC}"
+                fi
+                pause_enter ;;
+            0|"") return ;;
+        esac
+    done
+}
+
 menu_backup() {
     while true; do
         clear
-        local cnt=0 dom
+        local cnt=0 dom ab_st="ON" AUTO_BACKUP_ENABLED=1 AUTO_BACKUP_TIME="22:00"
         if [[ -d "$BACKUP_WEB_DIR" ]]; then
             cnt=$(find "$BACKUP_WEB_DIR" -mindepth 2 -maxdepth 2 -type f -name '*.tar.gz' 2>/dev/null | wc -l || echo 0)
         fi
+        # shellcheck disable=SC1090
+        [[ -f /etc/tunnel/backup.conf ]] && source /etc/tunnel/backup.conf
+        AUTO_BACKUP_TIME="${AUTO_BACKUP_TIME:-22:00}"
+        [[ "${AUTO_BACKUP_ENABLED:-1}" -eq 1 ]] && ab_st="ON (${AUTO_BACKUP_TIME} WIB)" || ab_st="OFF"
         dom=$(get_domain)
         ui_box_top
         ui_row_center 16 "${TH}BACKUP & RESTORE${NC}"
         ui_section "INFO"
         ui_info_row "Domain"  "$dom"                   "$TH"
         ui_info_row "Tersimp" "${cnt} file backup"     "$WH"
-        ui_info_row "Format"  "URL + Enkripsi AES-256" "$GR"
+        ui_info_row "Auto TG" "$ab_st"                 "$GR"
         ui_section "MENU"
-        ui_menu_row "01" "Buat Backup (URL + Password)"
-        ui_menu_row "02" "Restore Backup (URL / File + Password)"
-        ui_menu_row "03" "Daftar Link Backup Tersimpan"
-        ui_menu_row "04" "Hapus File Backup"
+        ui_menu_row "01" "Backup Data (URL + Telegram + File Lokal)"
+        ui_menu_row "02" "Restore Data (URL)"
+        ui_menu_row "03" "Restore Data (Telegram File)"
+        ui_menu_row "04" "Restore Data (File Lokal)"
+        ui_menu_row "05" "Daftar Link Backup Tersimpan"
+        ui_menu_row "06" "Hapus File Backup"
+        ui_menu_row "07" "Atur Auto Backup ke Telegram (${AUTO_BACKUP_TIME} WIB)"
         ui_box_mid
         ui_row_center 21 "${TH}[0]${NC} ${WH}Back to Main Menu${NC}"
         ui_box_bot
         echo ""
-        printf "  %b›%b %bSelect option [1-4, 0]%b : " "$TH" "$NC" "$WH" "$NC"
+        printf "  %b›%b %bSelect option [1-7, 0]%b : " "$TH" "$NC" "$WH" "$NC"
         read -r BOPT
         case "$BOPT" in
             1|01) backup_create ;;
-            2|02) backup_restore ;;
-            3|03) backup_list ;;
-            4|04) backup_delete ;;
+            2|02) backup_restore_url ;;
+            3|03) backup_restore_telegram ;;
+            4|04) backup_restore_local ;;
+            5|05) backup_list ;;
+            6|06) backup_delete ;;
+            7|07) menu_auto_backup ;;
             0|00|x|X|"") return ;;
             *) echo -e "  ${RD}Pilihan tidak valid.${NC}"; sleep 1 ;;
         esac

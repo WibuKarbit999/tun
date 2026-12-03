@@ -102,7 +102,7 @@ Bot berjalan sebagai systemd service (`tg-bot.service`) dalam **100% Pure Bash**
 - **Manajemen SSH & Xray:** Create bertahap (wizard dengan timeout 60 detik + progress bar), Trial per menit (default Limit IP 1 & Kuota 1GB), Renew, Delete, Detail, Lock, Unlock, Change Limit IP, Change Limit Quota, Daftar Akun, Tabel, dan **Check Login** teks ringkas (`Waktu | Username | Quota | Login/Limit IP`).
 - **Status Server Lengkap:** Sinkron dengan menu `Running Service` (Core, OpenVPN, Xray 18 transport, Extra Packages, dan Traffic).
 - **Speedtest Ookla:** Jalankan uji kecepatan langsung dari Telegram dengan progress bar.
-- **Other Setting:** Backup (kirim file `.tar.gz` terenkripsi + URL langsung ke Telegram), Restore dari URL/file lokal, Restart semua service, dan Reboot server dengan konfirmasi.
+- **Other Setting:** Backup Data (langsung membuat file lokal, URL, dan mengirim file `.tar.gz` terenkripsi + **ID Telegram**, ID File & Password ke Telegram), **Auto Backup Harian** ke Telegram (default **22:00 WIB**, jam bisa diatur bebas, dengan **ID Telegram, ID File & Password acak** di caption), **Restore Data terpisah** (`URL` / `Telegram File` / `File Lokal`), Restart semua service, dan Reboot server dengan konfirmasi.
 - **Notifikasi Otomatis:** Memberi peringatan real-time saat akun **Expired**, **Kuota Habis**, **Melebihi Limit IP (Lock)**, dan **Auto-Unlock** *(akun `trial-*` tidak dinotifikasi agar tidak spam)*.
 
 ---
@@ -167,5 +167,6 @@ rm -rf /tmp/tun-update && git clone --depth 1 https://github.com/WibuKarbit999/t
     ├── ssh-mgr               # Pengelola akun SSH/OVPN + Limit IP & Kuota
     ├── xray-mgr              # Pengelola akun Xray per-UUID + Limit IP & Kuota
     ├── limit-guard           # Penegak Limit IP, Kuota & Expired (cron 1 menit)
+    ├── tunnel-backup         # Backup/Restore terenkripsi & Auto-Backup 22:00 WIB -> TG
     └── tunnel-clean          # Pembersih log & cache otomatis (cron 6 jam)
 ```

@@ -13,6 +13,8 @@ source "$TG_CONF" 2>/dev/null || { echo "Konfigurasi $TG_CONF belum ada"; exit 1
 API="https://api.telegram.org/bot${TG_TOKEN}"
 SSHM=/usr/local/bin/ssh-mgr
 XRAYM=/usr/local/bin/xray-mgr
+BAKM=/usr/local/bin/tunnel-backup
+TG_INBOX="/etc/tunnel/tg-inbox"
 OFFSET_FILE=/run/tg-bot.offset
 OFFSET=$(cat "$OFFSET_FILE" 2>/dev/null || echo 0)
 
@@ -72,6 +74,7 @@ XRAY (proto: vmess|vless|trojan|shadowsocks)
 /status   status layanan
 /speedtest uji kecepatan server
 /other    backup, restore, restart, reboot
+/autobackup atur auto backup 22:00 WIB
 /id       tampilkan chat id'
 
 
@@ -472,13 +475,103 @@ ensure_reply_kb() {
 other_menu() {
     send_kb "<b>⚙️ OTHER SETTING</b>
 Pilih tindakan server:" "$(kbr <<'EOF'
-💾 Backup|ot:backup
-📥 Restore|ot:restore
+💾 Backup Data|ot:backup
+📥 Restore Data|ot:restore_menu
 
+⏰ Auto Backup|ot:autobackup
 🔁 Restart Service|ot:restart
+
 🔄 Reboot Server|ot:reboot
 
 ‹ Kembali|m:main
+EOF
+)"
+}
+
+restore_menu() {
+    send_kb "<b>📥 RESTORE DATA</b>
+Pilih sumber file backup:" "$(kbr <<'EOF'
+🌐 Restore Data (URL)|ot:r_url
+
+✈️ Restore Data (Telegram File)|ot:r_tg
+
+📁 Restore Data (File Lokal)|ot:r_local
+
+‹ Kembali|m:other
+EOF
+)"
+}
+
+restore_local_list() {
+    local files=() tags=() f id rows="" idx=0
+    if [[ -d /var/www/backup ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            files+=("$f"); tags+=("URL")
+        done < <(find /var/www/backup -mindepth 2 -maxdepth 2 -type f -name '*.tar.gz' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- | head -n 6 || true)
+    fi
+    if [[ -d /etc/tunnel/auto-backup ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            files+=("$f"); tags+=("Auto")
+        done < <(ls -1t /etc/tunnel/auto-backup/*.tar.gz 2>/dev/null | head -n 4 || true)
+    fi
+    if [[ -d "$TG_INBOX" ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            files+=("$f"); tags+=("TG")
+        done < <(ls -1t "${TG_INBOX}"/* 2>/dev/null | head -n 4 || true)
+    fi
+    for idx in "${!files[@]}"; do
+        f="${files[$idx]}"
+        id=$(date +%s)$(rand4)
+        printf '%s' "$f" > "/run/tg-bot.rf.${id}"
+        rm -f "/run/tg-bot.rfc.${id}"
+        local bname; bname=$(basename "$f")
+        rows+="[${tags[$idx]}] ${bname:0:28}|ot:rf:${id}"$'\n'
+    done
+    rows+="‹ Kembali|ot:restore_menu"
+    echo "/do_restore" > "$(STATE_FILE)"
+    send_kb "<b>📁 RESTORE DATA (FILE LOKAL)</b>
+Ketuk file di bawah, atau ketik path lokal / ID file + password (<code>/root/backup.tar.gz pass</code>):" "$(printf '%s\n' "$rows" | kb 1)"
+}
+
+kv_val() { awk -F= -v k="$1" '$1==k {print substr($0, length(k)+2); exit}'; }
+
+autobackup_menu() {
+    local st AUTO_BACKUP_ENABLED=1 AUTO_BACKUP_TIME="22:00" HAS_PASS=0 AUTO_BACKUP_KEEP=5 LAST_RUN=""
+    st=$("$BAKM" status 2>/dev/null || true)
+    if [[ -n "$st" ]]; then
+        AUTO_BACKUP_ENABLED=$(kv_val AUTO_BACKUP_ENABLED <<< "$st")
+        AUTO_BACKUP_TIME=$(kv_val AUTO_BACKUP_TIME <<< "$st")
+        HAS_PASS=$(kv_val HAS_PASS <<< "$st")
+        LAST_RUN=$(kv_val LAST_RUN <<< "$st")
+    fi
+    AUTO_BACKUP_TIME="${AUTO_BACKUP_TIME:-22:00}"
+    local st_lbl enc_lbl tg_btn
+    if [[ "${AUTO_BACKUP_ENABLED:-1}" -eq 1 ]]; then
+        st_lbl="🟢 ON (Setiap hari ${AUTO_BACKUP_TIME} WIB)"
+        tg_btn="🔴 Matikan Auto Backup|ot:ab_toggle"
+    else
+        st_lbl="🔴 OFF"
+        tg_btn="🟢 Aktifkan Auto Backup|ot:ab_toggle"
+    fi
+    [[ "${HAS_PASS:-0}" -eq 1 ]] && enc_lbl="AES-256 (Password tetap diatur)" || enc_lbl="Password & ID File Acak (di caption)"
+    send_kb "<b>⏰ AUTO BACKUP KE TELEGRAM</b>
+<code> Jadwal   ${AUTO_BACKUP_TIME} WIB (harian)
+ Status   ${st_lbl}
+ Enkripsi ${enc_lbl}
+ Terakhir ${LAST_RUN:-Belum pernah}</code>" "$(kbr <<EOF
+${tg_btn}
+
+🕒 Ubah Jam (${AUTO_BACKUP_TIME} WIB)|ot:ab_time
+
+🔐 Password Tetap|ot:ab_pass
+🎲 Mode Acak|ot:ab_nopass
+
+🚀 Jalankan Backup Sekarang|ot:ab_now
+
+‹ Kembali|m:other
 EOF
 )"
 }
@@ -494,177 +587,136 @@ do_restart_services() {
     echo "[+] Semua service tunnel berhasil direstart!"
 }
 
-do_backup() {   # do_backup <password>
-    local pw="$1"
-    if ! command -v openssl >/dev/null 2>&1; then
-        reply_plain "❌ openssl tidak ditemukan di server."
+do_backup() {   # do_backup <password|random|->
+    local pw="${1:-random}" out err file uid tgfid pass url sz enc tm
+    [[ "$pw" == "auto" ]] && pw="random"
+    out=$("$BAKM" create "$pw" backup 1 2>&1 || true)
+    err=$(kv_val ERROR <<< "$out")
+    if [[ -n "$err" ]]; then
+        reply_plain "❌ $(printf '%s' "$err" | tg_html)"
         return
     fi
-    local targets=() p
-    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/slowdns etc/udp-custom etc/issue.net etc/cron.d/tunnel-auto-reboot; do
-        [[ -e "/${p}" ]] && targets+=("$p")
-    done
-    if [[ ${#targets[@]} -eq 0 ]]; then
-        reply_plain "❌ Tidak ada data tunnel untuk dibackup."
-        return
-    fi
-    local uid ts fname out_dir out_file tmp_tar size_b size_h DOM IP OS CITY url
-    eval "$(server_info)"
-    uid=$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 24)
-    ts=$(date +"%Y%m%d-%H%M%S")
-    fname="backup-${ts}.tar.gz"
-    out_dir="/var/www/backup/${uid}"
-    out_file="${out_dir}/${fname}"
-    tmp_tar=$(mktemp /tmp/tun-bak.XXXXXX.tar.gz)
-    chmod 600 "$tmp_tar"
-    local tar_rc=0
-    tar -C / -czf "$tmp_tar" "${targets[@]}" 2>/dev/null || tar_rc=$?
-    if (( tar_rc > 1 )) || [[ ! -s "$tmp_tar" ]] || ! tar -tzf "$tmp_tar" >/dev/null 2>&1; then
-        rm -f "$tmp_tar"
-        reply_plain "❌ Gagal membuat arsip backup."
-        return
-    fi
-    mkdir -p "$out_dir"; chmod 755 "$out_dir"
-    if ! OPENSSL_PASS="$pw" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
-        -in "$tmp_tar" -out "$out_file" -pass env:OPENSSL_PASS 2>/dev/null; then
-        rm -f "$tmp_tar" "$out_file"; rmdir "$out_dir" 2>/dev/null || true
-        reply_plain "❌ Gagal mengenkripsi file backup."
-        return
-    fi
-    rm -f "$tmp_tar"; chmod 644 "$out_file"
-    size_b=$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)
-    size_h=$(human_bytes "$size_b")
-    if [[ -n "$DOM" && "$DOM" != "$IP" && "$DOM" != "-" ]]; then
-        url="https://${DOM}/backup/${uid}/${fname}"
-    else
-        url="http://${IP}/backup/${uid}/${fname}"
-    fi
-    curl -fsS --max-time 60 -X POST "${API}/sendDocument" \
-        -F "chat_id=${CUR_CHAT}" \
-        -F "document=@${out_file}" \
-        -F "caption=Backup Tunnel (${DOM}) - ${size_h}" >/dev/null 2>&1 || true
-    reply_plain "✅ <b>Backup Berhasil Dibuat</b>
-Ukuran : ${size_h}
-Waktu  : $(date +"%Y-%m-%d %H:%M:%S")
-Enkripsi: AES-256-CBC
-URL    : <code>$(printf '%s' "$url" | tg_html)</code>
-File   : <code>$(printf '%s' "$out_file" | tg_html)</code>
+    file=$(kv_val FILE <<< "$out")
+    uid=$(kv_val UID <<< "$out")
+    tgfid=$(kv_val TG_FILE_ID <<< "$out")
+    pass=$(kv_val PASS <<< "$out")
+    url=$(kv_val URL <<< "$out")
+    sz=$(kv_val SIZE <<< "$out")
+    enc=$(kv_val ENC <<< "$out")
+    tm=$(kv_val TIME <<< "$out")
+    local msg="✅ <b>Backup Berhasil Dibuat</b>
+Ukuran   : ${sz}
+Waktu    : ${tm}
+Enkripsi : ${enc}
+ID File  : <code>$(printf '%s' "$uid" | tg_html)</code>"
+    [[ -n "$tgfid" ]] && msg+="
+ID TG    : <code>$(printf '%s' "$tgfid" | tg_html)</code>"
+    [[ -n "$pass" ]] && msg+="
+Password : <code>$(printf '%s' "$pass" | tg_html)</code>"
+    [[ -n "$url" ]] && msg+="
+URL      : <code>$(printf '%s' "$url" | tg_html)</code>"
+    msg+="
+File     : <code>$(printf '%s' "$file" | tg_html)</code>
 
-<i>Simpan password Anda baik-baik untuk proses restore.</i>"
+<i>File sudah dikirim ke chat Telegram ini beserta caption ID TG, ID File &amp; Password.</i>"
+    reply_plain "$msg"
 }
 
 do_restore() {   # do_restore <url_or_path> [password]
-    local src="$1" pw="${2:-}"
-    local tmpd dl_file dec_file stage_dir
-    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX)
-    chmod 700 "$tmpd"
-    dl_file="${tmpd}/download.bak"
-    dec_file="${tmpd}/archive.tar.gz"
-    stage_dir="${tmpd}/stage"
-    mkdir -p "$stage_dir"
-    if [[ "$src" =~ ^https?:// ]]; then
-        if ! curl -fkSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || [[ ! -s "$dl_file" ]]; then
-            rm -rf "$tmpd"
-            reply_plain "❌ Gagal mengunduh file backup dari URL."
-            return
-        fi
-    elif [[ -f "$src" ]]; then
-        cp "$src" "$dl_file"
-    else
-        rm -rf "$tmpd"
-        reply_plain "❌ File backup tidak ditemukan: $(printf '%s' "$src" | tg_html)"
-        return
-    fi
-    local magic=""
-    magic=$(head -c 8 "$dl_file" 2>/dev/null | tr -d '\0' || true)
-    if [[ "$magic" == "Salted__" ]]; then
-        if [[ -z "$pw" ]]; then
-            rm -rf "$tmpd"
-            reply_plain "❌ File backup terenkripsi. Kirim format: <code>URL_ATAU_PATH PASSWORD</code>"
-            return
-        fi
-        if ! OPENSSL_PASS="$pw" openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -salt \
-            -in "$dl_file" -out "$dec_file" -pass env:OPENSSL_PASS 2>/dev/null; then
-            rm -rf "$tmpd"
-            reply_plain "❌ Dekripsi gagal! Password salah atau file rusak."
-            return
-        fi
-    else
-        cp "$dl_file" "$dec_file"
-    fi
-    if ! gzip -t "$dec_file" 2>/dev/null || ! tar -tzf "$dec_file" >/dev/null 2>&1; then
-        rm -rf "$tmpd"
-        reply_plain "❌ Arsip backup rusak atau password salah."
-        return
-    fi
-    if tar -tzf "$dec_file" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/'; then
-        rm -rf "$tmpd"
-        reply_plain "❌ Arsip backup mengandung path tidak aman."
-        return
-    fi
-    if ! tar -xzf "$dec_file" -C "$stage_dir" 2>/dev/null; then
-        rm -rf "$tmpd"
-        reply_plain "❌ Gagal mengekstrak arsip backup."
-        return
-    fi
-    if [[ ! -d "${stage_dir}/etc/tunnel" && ! -d "${stage_dir}/usr/local/etc/xray" ]]; then
-        rm -rf "$tmpd"
-        reply_plain "❌ Isi arsip bukan backup tunneling yang valid."
-        return
-    fi
-    local local_ver=""
-    [[ -f /etc/tunnel/versi ]] && local_ver=$(cat /etc/tunnel/versi 2>/dev/null || true)
-    if [[ -d "${stage_dir}/etc/tunnel" ]]; then
-        mkdir -p /etc/tunnel
-        cp -a "${stage_dir}/etc/tunnel/." /etc/tunnel/
-        [[ -n "$local_ver" ]] && printf '%s\n' "$local_ver" > /etc/tunnel/versi
-        [[ -f "$CONF_FILE" ]] && sed -i 's|^ISP_CACHE=.*|ISP_CACHE=""|' "$CONF_FILE" 2>/dev/null || true
-    fi
-    if [[ -d "${stage_dir}/usr/local/etc/xray" ]]; then
-        mkdir -p /usr/local/etc/xray
-        cp -a "${stage_dir}/usr/local/etc/xray/." /usr/local/etc/xray/
-        [[ -f /usr/local/etc/xray/config.json ]] && chmod 644 /usr/local/etc/xray/config.json
-    fi
-    [[ -d "${stage_dir}/etc/openvpn" ]] && { mkdir -p /etc/openvpn; cp -a "${stage_dir}/etc/openvpn/." /etc/openvpn/; }
-    [[ -d "${stage_dir}/etc/slowdns" ]] && { mkdir -p /etc/slowdns; cp -a "${stage_dir}/etc/slowdns/." /etc/slowdns/; [[ -f /etc/slowdns/server.key ]] && chmod 600 /etc/slowdns/server.key; }
-    [[ -d "${stage_dir}/etc/udp-custom" ]] && { mkdir -p /etc/udp-custom; cp -a "${stage_dir}/etc/udp-custom/." /etc/udp-custom/; }
-    [[ -f "${stage_dir}/etc/issue.net" ]] && cp -f "${stage_dir}/etc/issue.net" /etc/issue.net
-    rm -rf "$tmpd"
+    local src="$1" pw="${2:-}" res code msg ssh_c xray_c
+    res=$("$BAKM" restore "$src" "$pw" 2>/dev/null || true)
+    code="${res%%|*}"
+    msg="${res#*|}"
+    case "$code" in
+        OK)
+            IFS='|' read -r _ ssh_c xray_c <<< "$res"
+            reply_plain "✅ <b>Restore Berhasil!</b>
+• Akun SSH dipulihkan : ${ssh_c}
+• Akun Xray terdaftar : ${xray_c}
+• Semua service telah direstart." ;;
+        ERR_NEED_PASS)
+            prompt "/do_restore ${src}" "🔐 File backup terenkripsi.
+Silakan ketik <b>Password Backup</b> untuk melanjutkan restore:" ;;
+        *)
+            reply_plain "❌ $(printf '%s' "${msg:-Gagal melakukan restore.}" | tg_html)" ;;
+    esac
+}
 
-    # Sinkronisasi user SSH ke sistem Linux
-    local ssh_sync=0 user pass exp lip qgb st lu uid_num exp_date_sys
-    if [[ -f "${SSH_DB:-/etc/tunnel/ssh-accounts.db}" ]]; then
-        while IFS='|' read -r user pass exp lip qgb st lu; do
-            [[ -z "$user" || ! "$user" =~ ^[a-zA-Z0-9_-]+$ || "$user" == "root" ]] && continue
-            if id "$user" >/dev/null 2>&1; then
-                uid_num=$(id -u "$user" 2>/dev/null || echo 0)
-                (( uid_num < 1000 )) && continue
-            fi
-            if [[ "$exp" =~ ^[0-9]+$ && "$exp" -gt 0 ]]; then
-                exp_date_sys=$(date -d "@${exp}" +"%Y-%m-%d" 2>/dev/null || date -d "+30 days" +"%Y-%m-%d")
-            else
-                exp_date_sys=$(date -d "+30 days" +"%Y-%m-%d")
-            fi
-            if ! id "$user" >/dev/null 2>&1; then
-                useradd -e "$exp_date_sys" -s /bin/false -M "$user" 2>/dev/null || continue
-            else
-                chage -E "$exp_date_sys" "$user" >/dev/null 2>&1 || true
-            fi
-            [[ -n "$pass" ]] && printf '%s:%s\n' "$user" "$pass" | chpasswd >/dev/null 2>&1 || true
-            if [[ "${st:-ACTIVE}" == "ACTIVE" ]]; then passwd -u "$user" >/dev/null 2>&1 || true
-            else passwd -l "$user" >/dev/null 2>&1 || true; fi
-            ssh_sync=$((ssh_sync + 1))
-        done < "${SSH_DB:-/etc/tunnel/ssh-accounts.db}"
+extract_caption_pass() {
+    local c="${1:-}" p=""
+    c="${c#"${c%%[![:space:]]*}"}"; c="${c%"${c##*[![:space:]]}"}"
+    [[ -z "$c" ]] && return 0
+    if grep -qE 'Password[[:space:]]*:[[:space:]]*[^[:space:]]+' <<< "$c"; then
+        p=$(sed -nE 's/.*Password[[:space:]]*:[[:space:]]*([^[:space:]]+).*/\1/p' <<< "$c" | head -n1)
+    elif [[ ! "$c" =~ [[:space:]] && "$c" != "💾"* ]]; then
+        p="$c"
     fi
-    "$SSHM" sync-iptables >/dev/null 2>&1 || true
-    "$XRAYM" ensure-config >/dev/null 2>&1 || true
-    do_restart_services >/dev/null 2>&1 || true
-    local xcnt=0
-    [[ -f "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" ]] && xcnt=$(grep -c '[^[:space:]]' "${XRAY_DB:-/usr/local/etc/xray/accounts.db}" 2>/dev/null || true)
-    reply_plain "✅ <b>Restore Berhasil!</b>
-• Akun SSH dipulihkan : ${ssh_sync}
-• Akun Xray terdaftar : ${xcnt:-0}
-• Semua service telah direstart."
+    printf '%s' "$p"
+}
+
+handle_document() {   # handle_document <file_id> <file_name> [caption]
+    local fid="$1" fname="$2" raw_cap="${3:-}" cap=""
+    cap=$(extract_caption_pass "$raw_cap")
+    local fjson fpath safe_name dl_file
+    mkdir -p "$TG_INBOX"; chmod 700 "$TG_INBOX"
+    safe_name=$(printf '%s' "$fname" | tr -cd 'A-Za-z0-9._-')
+    [[ -z "$safe_name" ]] && safe_name="backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+
+    fjson=$(curl -fsS --max-time 15 "${API}/getFile" -d "file_id=${fid}" 2>/dev/null || true)
+    fpath=$(jq -r '.result.file_path // empty' <<< "$fjson" 2>/dev/null)
+    if [[ -z "$fpath" ]]; then
+        reply_plain "❌ Gagal membaca file dari Telegram (batas Bot API maks 20MB)."
+        return
+    fi
+    dl_file="${TG_INBOX}/${safe_name}"
+    [[ -e "$dl_file" ]] && dl_file="${TG_INBOX}/$(date +%Y%m%d-%H%M%S)-${safe_name}"
+    if ! curl -fsS --max-time 120 -o "$dl_file" "https://api.telegram.org/file/bot${TG_TOKEN}/${fpath}" 2>/dev/null || [[ ! -s "$dl_file" ]]; then
+        rm -f "$dl_file"
+        reply_plain "❌ Gagal mengunduh file dari Telegram."
+        return
+    fi
+    chmod 600 "$dl_file"
+    ls -1t "$TG_INBOX" 2>/dev/null | tail -n +11 | xargs -r -I{} rm -f "${TG_INBOX}/{}" 2>/dev/null || true
+
+    local magic in_restore=0
+    magic=$(head -c 8 "$dl_file" 2>/dev/null | tr -d '\0' || true)
+    if [[ "$magic" != "Salted__" ]] && ! { gzip -t "$dl_file" 2>/dev/null && tar -tzf "$dl_file" >/dev/null 2>&1; }; then
+        rm -f "$dl_file"
+        reply_plain "❌ File <code>$(printf '%s' "$safe_name" | tg_html)</code> bukan arsip backup (.tar.gz) yang valid."
+        return
+    fi
+
+    if [[ -f "$(STATE_FILE)" ]] && grep -q '^/do_restore_wait' "$(STATE_FILE)"; then
+        in_restore=1
+        STATE_CLEAR
+    fi
+
+    if [[ "$in_restore" -eq 1 ]]; then
+        if [[ "$magic" == "Salted__" && -z "$cap" ]]; then
+            prompt "/do_restore ${dl_file}" "🔐 File terenkripsi diterima: <code>$(printf '%s' "$(basename "$dl_file")" | tg_html)</code>
+Ketik <b>Password Backup</b> untuk mulai restore:"
+        else
+            reply_plain "⏳ Memproses restore dari <code>$(printf '%s' "$(basename "$dl_file")" | tg_html)</code>..."
+            do_restore "$dl_file" "$cap"
+        fi
+    else
+        local id sz_h enc_note
+        id=$(date +%s)$(rand4)
+        printf '%s' "$dl_file" > "/run/tg-bot.rf.${id}"
+        [[ -n "$cap" ]] && printf '%s' "$cap" > "/run/tg-bot.rfc.${id}"
+        sz_h=$(human_bytes "$(stat -c '%s' "$dl_file" 2>/dev/null || echo 0)")
+        [[ "$magic" == "Salted__" ]] && enc_note="Terenkripsi AES-256" || enc_note="Tanpa Password"
+        send_kb "📥 <b>File Backup Diterima</b>
+File   : <code>$(printf '%s' "$(basename "$dl_file")" | tg_html)</code>
+Ukuran : ${sz_h} (${enc_note})
+Lokasi : inbox Telegram server
+
+Mau langsung direstore sekarang atau disimpan saja untuk menu VPS?" "$(kbr <<EOF
+📥 Restore Sekarang|ot:rf:${id}
+💾 Simpan Saja|ot:rf_no:${id}
+EOF
+)"
+    fi
 }
 
 main_menu() {
@@ -963,9 +1015,49 @@ cb() {
         up) user_pick "$b" "$c" "$e" ;;
         ot) STATE_CLEAR
             case "$b" in
-                backup) prompt "/do_backup" "Masukkan password untuk mengenkripsi file backup (tanpa spasi):" ;;
-                restore) prompt "/do_restore" "Kirim URL (atau path file lokal) + password backup:
-Contoh: https://domain/backup/xxx/backup.tar.gz passwordku" ;;
+                backup) prompt "/do_backup" "Masukkan password backup (tanpa spasi), ketik <code>auto</code> untuk ID &amp; password acak, atau <code>-</code> jika tanpa password:" ;;
+                restore|restore_menu) restore_menu ;;
+                r_url) prompt "/do_restore" "🌐 <b>RESTORE DATA (URL)</b>
+Kirim URL backup + password:
+Contoh: <code>https://domain/backup/xxx/backup.tar.gz passwordku</code>
+<i>(atau kirim URL saja nanti bot minta password)</i>" ;;
+                r_tg) prompt "/do_restore_wait" "✈️ <b>RESTORE DATA (TELEGRAM FILE)</b>
+Kirim <b>ID TG</b> atau <b>ID File</b> + password:
+Contoh: <code>BQACAgUAAxkBAAI... passwordku</code>
+<i>(atau langsung upload / forward file .tar.gz ke chat ini)</i>" ;;
+                r_local) restore_local_list ;;
+                autobackup) autobackup_menu ;;
+                ab_toggle) "$BAKM" set-auto toggle >/dev/null 2>&1 || true; autobackup_menu ;;
+                ab_time) prompt "/do_ab_time" "🕒 Masukkan jam Auto Backup harian (WIB, format <code>HH:MM</code> atau <code>0-23</code>):
+Contoh: <code>22:00</code>, <code>03:30</code>, atau <code>23</code>" ;;
+                ab_pass) prompt "/do_ab_pass" "Masukkan password tetap untuk Auto Backup (tanpa spasi), atau ketik <code>random</code> untuk password acak setiap hari:" ;;
+                ab_nopass) "$BAKM" set-pass random >/dev/null 2>&1 || true; reply_plain "🎲 Auto Backup diatur ke mode ID File &amp; Password Acak."; autobackup_menu ;;
+                ab_now)
+                    local ab_out
+                    reply_plain "⏳ Menjalankan backup otomatis ke Telegram..."
+                    ab_out=$("$BAKM" auto 2>&1 || true)
+                    if grep -q '^FILE=' <<< "$ab_out"; then
+                        reply_plain "✅ Backup otomatis berhasil dikirim ke Telegram."
+                    else
+                        reply_plain "❌ $(printf '%s' "${ab_out:-Gagal menjalankan backup otomatis.}" | tg_html)"
+                    fi ;;
+                rf)
+                    local rfp="/run/tg-bot.rf.${c}" rfc="/run/tg-bot.rfc.${c}" fpath="" fcap=""
+                    [[ -f "$rfp" ]] && fpath=$(cat "$rfp" 2>/dev/null || true)
+                    [[ -f "$rfc" ]] && fcap=$(cat "$rfc" 2>/dev/null || true)
+                    rm -f "$rfp" "$rfc"
+                    if [[ -n "$fpath" && -f "$fpath" ]]; then
+                        reply_plain "⏳ Memproses restore dari <code>$(printf '%s' "$(basename "$fpath")" | tg_html)</code>..."
+                        do_restore "$fpath" "$fcap"
+                    else
+                        reply_plain "❌ File sudah kedaluwarsa. Silakan kirim ulang file backup."
+                    fi ;;
+                rf_no)
+                    local rfp="/run/tg-bot.rf.${c}" fpath=""
+                    [[ -f "$rfp" ]] && fpath=$(cat "$rfp" 2>/dev/null || true)
+                    rm -f "$rfp" "/run/tg-bot.rfc.${c}"
+                    reply_plain "💾 File disimpan di server: <code>$(printf '%s' "${fpath:-$TG_INBOX}" | tg_html)</code>
+Bisa direstore kapan saja lewat menu VPS <b>[07] Backup &amp; Restore</b>." ;;
                 restart) run_progress "Merestart semua service" do_restart_services ;;
                 reboot) send_kb "⚠️ <b>Konfirmasi Reboot Server</b>
 Semua koneksi akan terputus sementara (±1-2 menit). Lanjut?" "$(kb 2 <<'EOF'
@@ -1021,8 +1113,12 @@ handle() {
         /status) status_page ;;
         /speedtest) speedtest_page ;;
         /other) STATE_CLEAR; other_menu ;;
-        /do_backup) [[ -n "${1:-}" ]] || { reply "Password backup tidak boleh kosong."; return; }; do_backup "$1" ;;
-        /do_restore) [[ -n "${1:-}" ]] || { reply "Format: <url_atau_path> [password]"; return; }; do_restore "$1" "${2:-}" ;;
+        /autobackup) STATE_CLEAR; autobackup_menu ;;
+        /do_backup) [[ -n "${1:-}" ]] || { reply "Password backup tidak boleh kosong (ketik - jika tanpa password)."; return; }; do_backup "$1" ;;
+        /do_restore_wait|/do_restore) [[ -n "${1:-}" ]] || { reply "Kirim file .tar.gz atau format: <url_atau_path> [password]"; return; }; do_restore "$1" "${2:-}" ;;
+        /do_ab_pass) [[ -n "${1:-}" ]] || { reply "Ketik password atau 'random'."; return; }; "$BAKM" set-pass "$1"; reply_plain "🔐 Password Auto Backup diperbarui."; autobackup_menu ;;
+        /do_ab_time) [[ -n "${1:-}" ]] || { reply "Format: HH:MM (contoh 22:00)"; return; }
+            local nt; if nt=$("$BAKM" set-time "$1" 2>&1); then reply_plain "🕒 Jadwal Auto Backup diubah ke <b>${nt} WIB</b> setiap hari."; autobackup_menu; else reply_plain "❌ $(printf '%s' "$nt" | tg_html)"; fi ;;
         /ssh_create)
             num "${3:-}" && [[ -n "${1:-}" && -n "${2:-}" && "$3" -gt 0 ]] || { reply "Format: /ssh_create user pass hari [limitip] [kuotaGB]"; return; }
             run "$SSHM" add "$1" "$2" "$3" d "${4:-0}" "${5:-0}" ;;
@@ -1065,7 +1161,7 @@ while true; do
     resp=$(curl -fsS --max-time 20 "${API}/getUpdates" -d "offset=${OFFSET}" -d timeout=10 \
         -d 'allowed_updates=["message","callback_query"]' 2>/dev/null) || { sleep 5; continue; }
     [[ -n "$resp" ]] || { sleep 2; continue; }
-    while IFS=$'\t' read -r uid kind cid cbid text; do
+    while IFS=$'\t' read -r uid kind cid cbid text extra; do
         [[ -n "$uid" ]] || continue
         OFFSET=$((uid + 1)); echo "$OFFSET" > "$OFFSET_FILE"
         is_admin "$cid" || continue
@@ -1073,6 +1169,8 @@ while true; do
         if [[ "$kind" == "c" ]]; then
             curl -fsS --max-time 8 "${API}/answerCallbackQuery" -d "callback_query_id=${cbid}" >/dev/null 2>&1 || true
             cb "$text"
+        elif [[ "$kind" == "d" ]]; then
+            handle_document "$cbid" "$text" "$extra"
         elif [[ "$text" == /* ]]; then
             read -r -a ARGS <<< "$text"
             handle "${ARGS[@]}"
@@ -1097,8 +1195,9 @@ while true; do
             fi
         fi
     done < <(printf '%s' "$resp" | jq -r '.result[]? |
-        if .callback_query then [.update_id, "c", (.callback_query.from.id|tostring), .callback_query.id, (.callback_query.data // "")]
-        elif .message.text then [.update_id, "m", (.message.chat.id|tostring), "-", (.message.text|gsub("[\\t\\n]";" "))]
+        if .callback_query then [.update_id, "c", (.callback_query.from.id|tostring), .callback_query.id, (.callback_query.data // ""), ""]
+        elif .message.document then [.update_id, "d", (.message.chat.id|tostring), .message.document.file_id, ((.message.document.file_name // "backup.tar.gz") | gsub("[\\t\\n/]";"_")), ((.message.caption // "") | gsub("[\\t\\n]";" "))]
+        elif .message.text then [.update_id, "m", (.message.chat.id|tostring), "-", (.message.text|gsub("[\\t\\n]";" ")), ""]
         else empty end | @tsv' 2>/dev/null)
     last=$(printf '%s' "$resp" | jq -r '[.result[]?.update_id] | max // empty' 2>/dev/null)
     [[ -n "$last" && "$last" -ge "$OFFSET" ]] && { OFFSET=$((last + 1)); echo "$OFFSET" > "$OFFSET_FILE"; }

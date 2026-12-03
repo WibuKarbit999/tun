@@ -105,11 +105,12 @@ cp "${REPO_DIR}/menu/ssh-mgr" /usr/local/bin/ssh-mgr
 cp "${REPO_DIR}/menu/xray-mgr" /usr/local/bin/xray-mgr
 cp "${REPO_DIR}/menu/limit-guard" /usr/local/bin/limit-guard
 cp "${REPO_DIR}/menu/tunnel-clean" /usr/local/bin/tunnel-clean
+cp "${REPO_DIR}/menu/tunnel-backup" /usr/local/bin/tunnel-backup
 cp "${REPO_DIR}/bot/tg-bot" /usr/local/bin/tg-bot
 cp "${REPO_DIR}/bot/tg-bot.service" /etc/systemd/system/tg-bot.service
 systemctl daemon-reload >/dev/null 2>&1 || true
 cp "${REPO_DIR}/menu/menu" /usr/bin/menu
-chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/tg-bot /usr/bin/menu
+chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/tunnel-backup /usr/local/bin/tg-bot /usr/bin/menu
 
 /usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
 /usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true
@@ -127,3 +128,19 @@ SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 */6 * * * root /usr/local/bin/tunnel-clean >/dev/null 2>&1
 CRON
+
+cat <<'CRON' > /etc/cron.d/tunnel-auto-backup
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+* * * * * root flock -n /run/tunnel-autobackup.lock /usr/local/bin/tunnel-backup auto --cron >/dev/null 2>&1
+CRON
+
+if [[ ! -f /etc/tunnel/backup.conf ]]; then
+    cat <<'BCONF' > /etc/tunnel/backup.conf
+AUTO_BACKUP_ENABLED=1
+AUTO_BACKUP_TIME="22:00"
+AUTO_BACKUP_PASS=""
+AUTO_BACKUP_KEEP=5
+BCONF
+    chmod 600 /etc/tunnel/backup.conf
+fi

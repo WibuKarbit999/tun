@@ -49,7 +49,7 @@ step_files() {
             echo "[+] diperbarui: ${dst}"
         fi
     done
-    chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/tg-bot /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
+    chmod +x /usr/local/lib/tunnel-plus/*.sh /usr/local/bin/ssh-mgr /usr/local/bin/xray-mgr /usr/local/bin/limit-guard /usr/local/bin/tunnel-clean /usr/local/bin/tunnel-backup /usr/local/bin/tg-bot /usr/local/bin/ssh-ws /usr/local/bin/ovpn-ws /usr/local/bin/ohp-handler /usr/bin/menu
     echo "[+] ${n} file diperbarui ke versi $(cat "$D/versi" 2>/dev/null || echo ?)"
     return 0
 }
@@ -208,6 +208,23 @@ SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 */6 * * * root /usr/local/bin/tunnel-clean >/dev/null 2>&1
 CRON
+
+    cat > /etc/cron.d/tunnel-auto-backup << 'CRON'
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+* * * * * root flock -n /run/tunnel-autobackup.lock /usr/local/bin/tunnel-backup auto --cron >/dev/null 2>&1
+CRON
+    if [[ ! -f /etc/tunnel/backup.conf ]]; then
+        cat > /etc/tunnel/backup.conf << 'BCONF'
+AUTO_BACKUP_ENABLED=1
+AUTO_BACKUP_TIME="22:00"
+AUTO_BACKUP_PASS=""
+AUTO_BACKUP_KEEP=5
+BCONF
+        chmod 600 /etc/tunnel/backup.conf
+    elif ! grep -q '^AUTO_BACKUP_TIME=' /etc/tunnel/backup.conf 2>/dev/null; then
+        echo 'AUTO_BACKUP_TIME="22:00"' >> /etc/tunnel/backup.conf
+    fi
     systemctl daemon-reload
     systemctl enable --now ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
     systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn >/dev/null 2>&1 || true
@@ -236,6 +253,7 @@ FILE_MAP=(
     "menu/xray-mgr|/usr/local/bin/xray-mgr"
     "menu/limit-guard|/usr/local/bin/limit-guard"
     "menu/tunnel-clean|/usr/local/bin/tunnel-clean"
+    "menu/tunnel-backup|/usr/local/bin/tunnel-backup"
     "bot/tg-bot|/usr/local/bin/tg-bot"
     "bot/tg-bot.service|/etc/systemd/system/tg-bot.service"
     "sshws/ssh-ws|/usr/local/bin/ssh-ws"
@@ -322,7 +340,7 @@ need_config() {
 need_services() {
     [[ "$PLAN_COUNT" -gt 0 ]] && return 0
     [[ -s /etc/tunnel/ssh-accounts.db ]] || return 0
-    [[ -f /etc/cron.d/tunnel-limit-guard && -f /etc/cron.d/tunnel-auto-clean ]] || return 0
+    [[ -f /etc/cron.d/tunnel-limit-guard && -f /etc/cron.d/tunnel-auto-clean && -f /etc/cron.d/tunnel-auto-backup ]] || return 0
     return 1
 }
 

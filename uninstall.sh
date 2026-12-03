@@ -60,6 +60,7 @@ rm -f \
     /usr/local/bin/xray-mgr \
     /usr/local/bin/limit-guard \
     /usr/local/bin/tunnel-clean \
+    /usr/local/bin/tunnel-backup \
     /usr/local/bin/tg-bot \
     /etc/systemd/system/tg-bot.service \
     /usr/local/bin/ssh-ws \
@@ -72,6 +73,7 @@ rm -f \
     /usr/local/lib/tunnel-lib \
     /etc/cron.d/tunnel-limit-guard \
     /etc/cron.d/tunnel-auto-clean \
+    /etc/cron.d/tunnel-auto-backup \
     /etc/cron.d/tunnel-auto-reboot \
     /etc/sysctl.d/99-tunnel.conf \
     /etc/ssh/sshd_config.d/99-tunnel.conf \

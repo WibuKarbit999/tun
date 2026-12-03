@@ -1,0 +1,551 @@
+#!/usr/bin/env bash
+# =====================================================================
+# TUNNEL BACKUP — backup AES-256 + URL, auto-backup 22:00 WIB -> TG
+# (ID file & password acak di caption), serta restore terpadu
+# =====================================================================
+set -uo pipefail
+# shellcheck disable=SC1090
+source "${TUNNEL_LIB:-/usr/local/lib/tunnel-lib}"
+
+BACKUP_CONF="${BACKUP_CONF:-/etc/tunnel/backup.conf}"
+BACKUP_WEB_DIR="${BACKUP_WEB_DIR:-/var/www/backup}"
+AUTO_BACKUP_DIR="${AUTO_BACKUP_DIR:-/etc/tunnel/auto-backup}"
+TG_INBOX_DIR="${TG_INBOX_DIR:-/etc/tunnel/tg-inbox}"
+LAST_AUTO_STAMP="${LAST_AUTO_STAMP:-/etc/tunnel/.last_autobackup_wib}"
+BACKUP_LOG="${BACKUP_LOG:-/var/log/tunnel-backup.log}"
+NGINX_CONF="${NGINX_CONF:-/etc/nginx/sites-available/tunneling}"
+
+AUTO_BACKUP_ENABLED=1
+AUTO_BACKUP_TIME="22:00"
+AUTO_BACKUP_PASS=""   # kosong = password acak otomatis tiap backup
+AUTO_BACKUP_KEEP=5
+
+normalize_hhmm() {
+    local t="${1:-22:00}" h m
+    t="${t//[[:space:]]/}"
+    if [[ "$t" =~ ^([0-9]{1,2})$ ]]; then
+        h="$((10#${BASH_REMATCH[1]}))"; m=0
+    elif [[ "$t" =~ ^([0-9]{1,2}):([0-9]{1,2})$ ]]; then
+        h="$((10#${BASH_REMATCH[1]}))"; m="$((10#${BASH_REMATCH[2]}))"
+    else
+        return 1
+    fi
+    (( h >= 0 && h <= 23 && m >= 0 && m <= 59 )) || return 1
+    printf '%02d:%02d' "$h" "$m"
+}
+
+load_backup_conf() {
+    AUTO_BACKUP_ENABLED=1
+    AUTO_BACKUP_TIME="22:00"
+    AUTO_BACKUP_PASS=""
+    AUTO_BACKUP_KEEP=5
+    # shellcheck disable=SC1090
+    [[ -f "$BACKUP_CONF" ]] && source "$BACKUP_CONF"
+    [[ "${AUTO_BACKUP_ENABLED:-1}" == "0" ]] || AUTO_BACKUP_ENABLED=1
+    AUTO_BACKUP_TIME=$(normalize_hhmm "${AUTO_BACKUP_TIME:-22:00}" 2>/dev/null || echo "22:00")
+    [[ "${AUTO_BACKUP_KEEP:-5}" =~ ^[0-9]+$ && "${AUTO_BACKUP_KEEP}" -gt 0 ]] || AUTO_BACKUP_KEEP=5
+}
+
+save_backup_conf() {
+    mkdir -p "$(dirname "$BACKUP_CONF")"
+    local tmp
+    tmp=$(mktemp "$(dirname "$BACKUP_CONF")/.bconf.XXXXXX") || return 1
+    {
+        printf 'AUTO_BACKUP_ENABLED=%s\n' "$AUTO_BACKUP_ENABLED"
+        printf 'AUTO_BACKUP_TIME=%q\n' "$AUTO_BACKUP_TIME"
+        printf 'AUTO_BACKUP_PASS=%q\n' "$AUTO_BACKUP_PASS"
+        printf 'AUTO_BACKUP_KEEP=%s\n' "$AUTO_BACKUP_KEEP"
+    } > "$tmp"
+    safe_write_file "$BACKUP_CONF" "$tmp" 600
+    rm -f "$tmp"
+}
+
+log_bak() {
+    mkdir -p "$(dirname "$BACKUP_LOG")"
+    printf '[%s] %s\n' "$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S WIB')" "$1" >> "$BACKUP_LOG"
+}
+
+rand_str() { tr -dc "$1" </dev/urandom | head -c "$2"; }
+
+get_ip_addr() {
+    curl -s4 --max-time 4 icanhazip.com 2>/dev/null \
+        || ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1 \
+        || echo "127.0.0.1"
+}
+
+get_domain_name() {
+    local d=""
+    if [[ -f "$NGINX_CONF" ]]; then
+        d=$(grep -oP 'server_name\s+\K[^;\s_]+' "$NGINX_CONF" 2>/dev/null | head -n1 || true)
+    fi
+    if [[ -z "$d" || "$d" == "yourdomain.com" ]]; then
+        get_ip_addr
+    else
+        echo "$d"
+    fi
+}
+
+backup_url_for() {
+    local uid="$1" fname="$2" dom ip
+    dom=$(get_domain_name)
+    ip=$(get_ip_addr)
+    if [[ -n "$dom" && "$dom" != "$ip" && "$dom" != "yourdomain.com" ]]; then
+        printf 'https://%s/backup/%s/%s' "$dom" "$uid" "$fname"
+    else
+        printf 'http://%s/backup/%s/%s' "$ip" "$uid" "$fname"
+    fi
+}
+
+ensure_nginx_backup_loc() {
+    mkdir -p "$BACKUP_WEB_DIR"
+    chmod 711 "$BACKUP_WEB_DIR" 2>/dev/null || true
+    [[ -f "$NGINX_CONF" ]] || return 0
+    local loc_root loc_bak tmp
+    loc_root=$(grep -cE '^[[:space:]]*location[[:space:]]+/[[:space:]]*\{' "$NGINX_CONF" 2>/dev/null || true)
+    loc_bak=$(grep -cE 'location[[:space:]]+\^~[[:space:]]+/backup/' "$NGINX_CONF" 2>/dev/null || true)
+    [[ "$loc_root" =~ ^[0-9]+$ ]] || loc_root=0
+    [[ "$loc_bak" =~ ^[0-9]+$ ]] || loc_bak=0
+    (( loc_root > 0 && loc_bak < loc_root )) || return 0
+
+    cp "$NGINX_CONF" "${NGINX_CONF}.bak"
+    tmp=$(mktemp)
+    awk '
+        BEGIN { has_b = 0 }
+        /^[[:space:]]*server[[:space:]]*\{/ { has_b = 0 }
+        /location[[:space:]]+\^~[[:space:]]+\/backup\// { has_b = 1 }
+        /^[[:space:]]*location[[:space:]]+\/[[:space:]]*\{/ {
+            if (!has_b) {
+                print "    location ^~ /backup/ {"
+                print "        alias /var/www/backup/;"
+                print "        autoindex off;"
+                print "        types {}"
+                print "        default_type application/octet-stream;"
+                print "        add_header X-Robots-Tag \"noindex, nofollow\" always;"
+                print "    }"
+                has_b = 1
+            }
+        }
+        { print }
+    ' "$NGINX_CONF" > "$tmp"
+    mv "$tmp" "$NGINX_CONF"
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+    else
+        mv "${NGINX_CONF}.bak" "$NGINX_CONF"
+        return 1
+    fi
+}
+
+LAST_TG_FILE_ID=""
+tg_send_doc() {   # tg_send_doc <file_path> <caption> [append_fid_label:0|1]
+    local file="$1" caption="$2" add_fid="${3:-1}"
+    local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    LAST_TG_FILE_ID=""
+    # shellcheck disable=SC1090
+    [[ -f "$TG_CONF" ]] && source "$TG_CONF"
+    [[ -n "$TG_TOKEN" && -n "$TG_CHAT_ID" && -f "$file" ]] || return 1
+    local cid ok=0 resp mid fid new_cap
+    for cid in ${TG_CHAT_ID//,/ }; do
+        resp=$(curl -fsS --max-time 90 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendDocument" \
+            --form-string "chat_id=${cid}" \
+            -F "document=@${file}" \
+            --form-string "parse_mode=HTML" \
+            --form-string "caption=${caption}" 2>/dev/null || true)
+        if [[ -n "$resp" ]] && jq -e '.ok == true' >/dev/null 2>&1 <<< "$resp"; then
+            ok=1
+            fid=$(jq -r '.result.document.file_id // empty' <<< "$resp" 2>/dev/null || true)
+            mid=$(jq -r '.result.message_id // empty' <<< "$resp" 2>/dev/null || true)
+            [[ -n "$fid" && -z "$LAST_TG_FILE_ID" ]] && LAST_TG_FILE_ID="$fid"
+            if [[ "$add_fid" -eq 1 && -n "$fid" && -n "$mid" ]]; then
+                new_cap="${caption/ID File  :/ID TG    : <code>${fid}</code>
+ID File  :}"
+                [[ "$new_cap" == "$caption" ]] && new_cap="${caption}
+ID TG    : <code>${fid}</code>"
+                curl -fsS --max-time 15 -X POST "https://api.telegram.org/bot${TG_TOKEN}/editMessageCaption" \
+                    -d "chat_id=${cid}" -d "message_id=${mid}" -d "parse_mode=HTML" \
+                    --data-urlencode "caption=${new_cap}" >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+    [[ "$ok" -eq 1 ]]
+}
+
+tg_download_by_id() {   # tg_download_by_id <file_id> <out_file>
+    local fid="$1" out="$2"
+    local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    # shellcheck disable=SC1090
+    [[ -f "$TG_CONF" ]] && source "$TG_CONF"
+    [[ -n "$TG_TOKEN" ]] || return 1
+    local fjson fpath
+    fjson=$(curl -fsS --max-time 15 "https://api.telegram.org/bot${TG_TOKEN}/getFile" -d "file_id=${fid}" 2>/dev/null || true)
+    fpath=$(jq -r '.result.file_path // empty' <<< "$fjson" 2>/dev/null || true)
+    [[ -n "$fpath" ]] || return 1
+    curl -fsS --max-time 120 -o "$out" "https://api.telegram.org/file/bot${TG_TOKEN}/${fpath}" 2>/dev/null && [[ -s "$out" ]]
+}
+
+create_tar_archive() {   # create_tar_archive <out_tar_gz>
+    local out_tar="$1"
+    local targets=() p
+    for p in etc/tunnel usr/local/etc/xray etc/openvpn etc/slowdns etc/udp-custom etc/issue.net etc/cron.d/tunnel-auto-reboot etc/cron.d/tunnel-auto-backup; do
+        [[ -e "/${p}" ]] && targets+=("$p")
+    done
+    [[ ${#targets[@]} -gt 0 ]] || return 1
+    local rc=0
+    tar -C / \
+        --exclude='etc/tunnel/auto-backup' \
+        --exclude='etc/tunnel/tg-inbox' \
+        --exclude='etc/tunnel/.last_autobackup_wib' \
+        -czf "$out_tar" "${targets[@]}" 2>/dev/null || rc=$?
+    (( rc <= 1 )) && [[ -s "$out_tar" ]] && tar -tzf "$out_tar" >/dev/null 2>&1
+}
+
+# backup_build <password|random|-> <prefix> <send_tg:0|1> [wib_tz:0|1]
+# Mencetak key=value: FILE=... UID=... PASS=... URL=... SIZE=... ENC=... TIME=... SSH=... XRAY=...
+backup_build() {
+    local pw="${1:-random}" prefix="${2:-backup}" send_tg="${3:-0}" wib="${4:-0}"
+    if [[ "$pw" == "random" || -z "$pw" ]]; then
+        pw=$(rand_str 'A-Za-z0-9' 16)
+    elif [[ "$pw" == "-" ]]; then
+        pw=""
+    fi
+
+    local ts fname tmp_tar out_dir out_file uid="" url="" enc="Tanpa Password"
+    if [[ "$wib" -eq 1 ]]; then
+        ts=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M%S")
+        fname="${prefix}-${ts}-WIB.tar.gz"
+    else
+        ts=$(date +"%Y%m%d-%H%M%S")
+        fname="${prefix}-${ts}.tar.gz"
+    fi
+
+    tmp_tar=$(mktemp /tmp/tun-bak.XXXXXX.tar.gz)
+    chmod 600 "$tmp_tar"
+    if ! create_tar_archive "$tmp_tar"; then
+        rm -f "$tmp_tar"
+        echo "ERROR=Gagal membuat arsip backup"
+        return 1
+    fi
+
+    if [[ -n "$pw" ]]; then
+        command -v openssl >/dev/null 2>&1 || { rm -f "$tmp_tar"; echo "ERROR=openssl tidak tersedia"; return 1; }
+        ensure_nginx_backup_loc >/dev/null 2>&1 || true
+        uid=$(rand_str 'a-zA-Z0-9' 24)
+        [[ "$prefix" == auto-* ]] && uid="auto-$(rand_str 'a-zA-Z0-9' 19)"
+        out_dir="${BACKUP_WEB_DIR}/${uid}"
+        out_file="${out_dir}/${fname}"
+        mkdir -p "$out_dir"; chmod 755 "$out_dir"
+        if ! OPENSSL_PASS="$pw" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+            -in "$tmp_tar" -out "$out_file" -pass env:OPENSSL_PASS 2>/dev/null; then
+            rm -f "$tmp_tar" "$out_file"; rmdir "$out_dir" 2>/dev/null || true
+            echo "ERROR=Gagal mengenkripsi file backup"
+            return 1
+        fi
+        rm -f "$tmp_tar"
+        chmod 644 "$out_file"
+        url=$(backup_url_for "$uid" "$fname")
+        enc="AES-256-CBC"
+    else
+        uid="local-$(rand_str 'a-zA-Z0-9' 10)"
+        mkdir -p "$AUTO_BACKUP_DIR"; chmod 700 "$AUTO_BACKUP_DIR"
+        out_file="${AUTO_BACKUP_DIR}/${fname}"
+        mv -f "$tmp_tar" "$out_file"
+        chmod 600 "$out_file"
+    fi
+
+    local sz_b sz_h now_str dom ssh_cnt xray_cnt
+    sz_b=$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)
+    sz_h=$(fmt_used "$sz_b")
+    now_str=$(TZ=Asia/Jakarta date +"%Y-%m-%d %H:%M:%S WIB")
+    dom=$(get_domain_name)
+    ssh_cnt=$(grep -c '[^[:space:]]' /etc/tunnel/ssh-accounts.db 2>/dev/null || true); [[ "$ssh_cnt" =~ ^[0-9]+$ ]] || ssh_cnt=0
+    xray_cnt=$(grep -c '[^[:space:]]' /usr/local/etc/xray/accounts.db 2>/dev/null || true); [[ "$xray_cnt" =~ ^[0-9]+$ ]] || xray_cnt=0
+
+    if [[ "$send_tg" -eq 1 ]]; then
+        local cap hdr="BACKUP TUNNEL"
+        if [[ "$prefix" == auto-* ]]; then
+            hdr="AUTO BACKUP (${AUTO_BACKUP_TIME:-22:00} WIB)"
+        fi
+        cap="💾 <b>${hdr}</b>
+Server   : $(printf '%s' "${SCRIPT_NAME:-wibukarbit}" | tg_html) (<code>$(printf '%s' "$dom" | tg_html)</code>)
+Waktu    : ${now_str}
+Akun     : SSH ${ssh_cnt} | Xray ${xray_cnt}
+Ukuran   : ${sz_h} (${enc})
+ID File  : <code>${uid}</code>"
+        [[ -n "$pw" ]] && cap+="
+Password : <code>$(printf '%s' "$pw" | tg_html)</code>"
+        [[ -n "$url" ]] && cap+="
+URL      : <code>$(printf '%s' "$url" | tg_html)</code>"
+        cap+="
+
+<i>Untuk restore: forward/kirim file ini ke bot, atau pilih Restore di menu VPS.</i>"
+        tg_send_doc "$out_file" "$cap" 1 || true
+    fi
+
+    printf 'FILE=%s\nUID=%s\nTG_FILE_ID=%s\nPASS=%s\nURL=%s\nSIZE=%s\nENC=%s\nTIME=%s\nSSH=%s\nXRAY=%s\n' \
+        "$out_file" "$uid" "${LAST_TG_FILE_ID:-}" "$pw" "$url" "$sz_h" "$enc" "$now_str" "$ssh_cnt" "$xray_cnt"
+}
+
+rotate_auto_backups() {
+    local keep="${1:-5}" d
+    if [[ -d "$AUTO_BACKUP_DIR" ]]; then
+        while IFS= read -r d; do
+            [[ -n "$d" ]] && rm -f "$d"
+        done < <(ls -1t "${AUTO_BACKUP_DIR}"/auto-backup-*.tar.gz 2>/dev/null | tail -n +"$((keep + 1))" || true)
+    fi
+    if [[ -d "$BACKUP_WEB_DIR" ]]; then
+        while IFS= read -r d; do
+            [[ -n "$d" ]] && rm -rf "$d"
+        done < <(find "$BACKUP_WEB_DIR" -mindepth 1 -maxdepth 1 -type d -name 'auto-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- | tail -n +"$((keep + 1))" || true)
+    fi
+}
+
+cmd_auto() {
+    local is_cron=0
+    [[ "${1:-}" == "--cron" ]] && is_cron=1
+    load_backup_conf
+
+    if [[ "$is_cron" -eq 1 ]]; then
+        [[ "$AUTO_BACKUP_ENABLED" -eq 1 ]] || exit 0
+        local now_h now_m now_mins tgt_h tgt_m tgt_mins today prev=""
+        now_h=$((10#$(TZ=Asia/Jakarta date +%H)))
+        now_m=$((10#$(TZ=Asia/Jakarta date +%M)))
+        now_mins=$((now_h * 60 + now_m))
+        tgt_h=$((10#${AUTO_BACKUP_TIME%%:*}))
+        tgt_m=$((10#${AUTO_BACKUP_TIME##*:}))
+        tgt_mins=$((tgt_h * 60 + tgt_m))
+        (( now_mins >= tgt_mins && now_mins < tgt_mins + 5 )) || exit 0
+        today=$(TZ=Asia/Jakarta date +%Y-%m-%d)
+        [[ -f "$LAST_AUTO_STAMP" ]] && prev=$(cat "$LAST_AUTO_STAMP" 2>/dev/null || true)
+        [[ "$prev" == "$today" ]] && exit 0
+    fi
+
+    local TG_TOKEN="" TG_CHAT_ID="" TG_ENABLED=0
+    # shellcheck disable=SC1090
+    [[ -f "$TG_CONF" ]] && source "$TG_CONF"
+    if [[ "${TG_ENABLED:-0}" -ne 1 || -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]]; then
+        [[ "$is_cron" -eq 1 ]] && exit 0
+        echo "[-] Bot Telegram belum aktif/diatur (/etc/tunnel/tg-bot.conf)."
+        return 1
+    fi
+
+    [[ "$is_cron" -eq 1 ]] && TZ=Asia/Jakarta date +%Y-%m-%d > "$LAST_AUTO_STAMP"
+    local pw_mode="random" out
+    [[ -n "${AUTO_BACKUP_PASS:-}" ]] && pw_mode="$AUTO_BACKUP_PASS"
+    out=$(backup_build "$pw_mode" "auto-backup" 1 1)
+    rotate_auto_backups "$AUTO_BACKUP_KEEP"
+    if grep -q '^ERROR=' <<< "$out"; then
+        log_bak "AUTO BACKUP GAGAL: $(grep '^ERROR=' <<< "$out" | cut -d= -f2-)"
+        echo "$out"
+        return 1
+    fi
+    log_bak "AUTO BACKUP SUKSES: UID=$(grep '^UID=' <<< "$out" | cut -d= -f2-) FILE=$(grep '^FILE=' <<< "$out" | cut -d= -f2-)"
+    echo "$out"
+}
+
+restore_sync_ssh_users() {
+    local count=0 user pass exp lip qgb st lu uid_num exp_date_sys
+    local db="/etc/tunnel/ssh-accounts.db"
+    [[ -f "$db" ]] || { echo 0; return 0; }
+    while IFS='|' read -r user pass exp lip qgb st lu; do
+        [[ -z "$user" || ! "$user" =~ ^[a-zA-Z0-9_-]+$ || "$user" == "root" ]] && continue
+        if id "$user" >/dev/null 2>&1; then
+            uid_num=$(id -u "$user" 2>/dev/null || echo 0)
+            (( uid_num < 1000 )) && continue
+        fi
+        if [[ "$exp" =~ ^[0-9]+$ && "$exp" -gt 0 ]]; then
+            exp_date_sys=$(date -d "@${exp}" +"%Y-%m-%d" 2>/dev/null || date -d "+30 days" +"%Y-%m-%d")
+        else
+            exp_date_sys=$(date -d "+30 days" +"%Y-%m-%d")
+        fi
+        if ! id "$user" >/dev/null 2>&1; then
+            useradd -e "$exp_date_sys" -s /bin/false -M "$user" 2>/dev/null || continue
+        else
+            chage -E "$exp_date_sys" "$user" >/dev/null 2>&1 || true
+        fi
+        [[ -n "$pass" ]] && printf '%s:%s\n' "$user" "$pass" | chpasswd >/dev/null 2>&1 || true
+        if [[ "${st:-ACTIVE}" == "ACTIVE" ]]; then
+            passwd -u "$user" >/dev/null 2>&1 || true
+        else
+            passwd -l "$user" >/dev/null 2>&1 || true
+        fi
+        count=$((count + 1))
+    done < "$db"
+    echo "$count"
+}
+
+restart_tunnel_services() {
+    sshd -t 2>/dev/null && systemctl restart ssh 2>/dev/null || true
+    systemctl restart ssh-ws ovpn-ws ohp-ssh ohp-openvpn nginx haproxy badvpn-7100 badvpn-7200 badvpn-7300 cron vnstat 2>/dev/null || true
+    [[ -f /etc/systemd/system/udp-custom.service ]] && systemctl restart udp-custom 2>/dev/null || true
+    [[ -f /etc/systemd/system/slowdns.service ]] && systemctl restart slowdns 2>/dev/null || true
+    systemctl reset-failed xray 2>/dev/null || true
+    systemctl restart xray 2>/dev/null || true
+    systemctl restart openvpn@server openvpn@tcp 2>/dev/null || true
+}
+
+cmd_restore() {   # cmd_restore <url_id_atau_file> [password]
+    local src="${1:-}" pw="${2:-}"
+    [[ -n "$src" ]] || { echo "ERR_USAGE|Sumber backup kosong."; return 1; }
+
+    # Mendukung input berupa ID File (nama folder di /var/www/backup/<uid>/)
+    if [[ ! "$src" =~ ^https?:// && ! -f "$src" && "$src" =~ ^[a-zA-Z0-9_-]+$ && -d "${BACKUP_WEB_DIR}/${src}" ]]; then
+        local by_id
+        by_id=$(find "${BACKUP_WEB_DIR}/${src}" -maxdepth 1 -type f -name '*.tar.gz' 2>/dev/null | head -n1 || true)
+        [[ -n "$by_id" ]] && src="$by_id"
+    fi
+
+    local tmpd dl_file dec_file stage_dir
+    tmpd=$(mktemp -d /tmp/tun-restore.XXXXXX)
+    chmod 700 "$tmpd"
+    dl_file="${tmpd}/download.bak"
+    dec_file="${tmpd}/archive.tar.gz"
+    stage_dir="${tmpd}/stage"
+    mkdir -p "$stage_dir"
+
+    if [[ "$src" =~ ^https?:// ]]; then
+        if ! curl -fkSL --connect-timeout 15 --max-time 180 -o "$dl_file" "$src" 2>/dev/null || [[ ! -s "$dl_file" ]]; then
+            rm -rf "$tmpd"
+            echo "ERR_DL|Gagal mengunduh file backup dari URL."
+            return 1
+        fi
+    elif [[ -f "$src" ]]; then
+        cp "$src" "$dl_file"
+    elif [[ "$src" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+        if ! tg_download_by_id "$src" "$dl_file"; then
+            rm -rf "$tmpd"
+            echo "ERR_TGID|File tidak ditemukan atau gagal diunduh dari ID Telegram (pastikan Bot Token sama & file <20MB)."
+            return 1
+        fi
+    else
+        rm -rf "$tmpd"
+        echo "ERR_NOFILE|File atau ID backup tidak ditemukan: ${src}"
+        return 1
+    fi
+
+    local magic=""
+    magic=$(head -c 8 "$dl_file" 2>/dev/null | tr -d '\0' || true)
+    if [[ "$magic" == "Salted__" ]]; then
+        command -v openssl >/dev/null 2>&1 || { rm -rf "$tmpd"; echo "ERR_OPENSSL|openssl tidak tersedia."; return 1; }
+        if [[ -z "$pw" ]]; then
+            rm -rf "$tmpd"
+            echo "ERR_NEED_PASS|File backup terenkripsi. Password diperlukan."
+            return 2
+        fi
+        if ! OPENSSL_PASS="$pw" openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+            -in "$dl_file" -out "$dec_file" -pass env:OPENSSL_PASS 2>/dev/null; then
+            rm -rf "$tmpd"
+            echo "ERR_BAD_PASS|Dekripsi gagal! Password salah atau file rusak."
+            return 1
+        fi
+    else
+        cp "$dl_file" "$dec_file"
+    fi
+
+    if ! gzip -t "$dec_file" 2>/dev/null || ! tar -tzf "$dec_file" >/dev/null 2>&1; then
+        rm -rf "$tmpd"
+        echo "ERR_CORRUPT|Arsip backup rusak atau password salah."
+        return 1
+    fi
+    if tar -tzf "$dec_file" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/'; then
+        rm -rf "$tmpd"
+        echo "ERR_UNSAFE|Arsip backup mengandung path tidak aman."
+        return 1
+    fi
+    if ! tar -xzf "$dec_file" -C "$stage_dir" 2>/dev/null; then
+        rm -rf "$tmpd"
+        echo "ERR_EXTRACT|Gagal mengekstrak arsip backup."
+        return 1
+    fi
+    if [[ ! -d "${stage_dir}/etc/tunnel" && ! -d "${stage_dir}/usr/local/etc/xray" ]]; then
+        rm -rf "$tmpd"
+        echo "ERR_INVALID|Isi arsip bukan backup tunneling yang valid."
+        return 1
+    fi
+
+    local local_ver=""
+    [[ -f /etc/tunnel/versi ]] && local_ver=$(cat /etc/tunnel/versi 2>/dev/null || true)
+    if [[ -d "${stage_dir}/etc/tunnel" ]]; then
+        mkdir -p /etc/tunnel
+        cp -a "${stage_dir}/etc/tunnel/." /etc/tunnel/
+        [[ -n "$local_ver" ]] && printf '%s\n' "$local_ver" > /etc/tunnel/versi
+        [[ -f "$CONF_FILE" ]] && sed -i 's|^ISP_CACHE=.*|ISP_CACHE=""|' "$CONF_FILE" 2>/dev/null || true
+    fi
+    if [[ -d "${stage_dir}/usr/local/etc/xray" ]]; then
+        mkdir -p /usr/local/etc/xray
+        cp -a "${stage_dir}/usr/local/etc/xray/." /usr/local/etc/xray/
+        [[ -f /usr/local/etc/xray/config.json ]] && chmod 644 /usr/local/etc/xray/config.json
+    fi
+    [[ -d "${stage_dir}/etc/openvpn" ]] && { mkdir -p /etc/openvpn; cp -a "${stage_dir}/etc/openvpn/." /etc/openvpn/; }
+    [[ -d "${stage_dir}/etc/slowdns" ]] && { mkdir -p /etc/slowdns; cp -a "${stage_dir}/etc/slowdns/." /etc/slowdns/; [[ -f /etc/slowdns/server.key ]] && chmod 600 /etc/slowdns/server.key; }
+    [[ -d "${stage_dir}/etc/udp-custom" ]] && { mkdir -p /etc/udp-custom; cp -a "${stage_dir}/etc/udp-custom/." /etc/udp-custom/; }
+    [[ -f "${stage_dir}/etc/issue.net" ]] && cp -f "${stage_dir}/etc/issue.net" /etc/issue.net
+    [[ -f "${stage_dir}/etc/cron.d/tunnel-auto-reboot" ]] && cp -f "${stage_dir}/etc/cron.d/tunnel-auto-reboot" /etc/cron.d/tunnel-auto-reboot
+    [[ -f "${stage_dir}/etc/cron.d/tunnel-auto-backup" ]] && cp -f "${stage_dir}/etc/cron.d/tunnel-auto-backup" /etc/cron.d/tunnel-auto-backup
+    rm -rf "$tmpd"
+
+    local ssh_sync=0 xcnt=0
+    ssh_sync=$(restore_sync_ssh_users)
+    /usr/local/bin/xray-mgr ensure-config >/dev/null 2>&1 || true
+    /usr/local/bin/xray-mgr sync-block >/dev/null 2>&1 || true
+    /usr/local/bin/ssh-mgr ensure-openvpn >/dev/null 2>&1 || true
+    /usr/local/bin/ssh-mgr sync-iptables >/dev/null 2>&1 || true
+    restart_tunnel_services
+    [[ -f /usr/local/etc/xray/accounts.db ]] && xcnt=$(grep -c '[^[:space:]]' /usr/local/etc/xray/accounts.db 2>/dev/null || true)
+    [[ "$xcnt" =~ ^[0-9]+$ ]] || xcnt=0
+    log_bak "RESTORE SUKSES: SSH=${ssh_sync}, XRAY=${xcnt}, SRC=${src}"
+    echo "OK|${ssh_sync}|${xcnt}"
+}
+
+cmd_set_auto() {
+    load_backup_conf
+    if [[ "${1:-}" == "1" || "${1:-}" == "on" ]]; then AUTO_BACKUP_ENABLED=1
+    elif [[ "${1:-}" == "0" || "${1:-}" == "off" ]]; then AUTO_BACKUP_ENABLED=0
+    else AUTO_BACKUP_ENABLED=$(( 1 - AUTO_BACKUP_ENABLED )); fi
+    save_backup_conf
+    echo "$AUTO_BACKUP_ENABLED"
+}
+
+cmd_set_pass() {
+    load_backup_conf
+    local pw="${1:-}"
+    [[ "$pw" == "-" || "$pw" == "random" ]] && pw=""
+    AUTO_BACKUP_PASS="$pw"
+    save_backup_conf
+}
+
+cmd_set_time() {
+    load_backup_conf
+    local nt
+    nt=$(normalize_hhmm "${1:-}") || { echo "Format jam tidak valid (gunakan HH:MM atau 0-23, contoh: 22:00)."; return 1; }
+    AUTO_BACKUP_TIME="$nt"
+    save_backup_conf
+    echo "$AUTO_BACKUP_TIME"
+}
+
+cmd_status() {
+    load_backup_conf
+    local last=""
+    [[ -f "$LAST_AUTO_STAMP" ]] && last=$(cat "$LAST_AUTO_STAMP" 2>/dev/null || true)
+    printf 'AUTO_BACKUP_ENABLED=%s\nAUTO_BACKUP_TIME=%s\nHAS_PASS=%s\nAUTO_BACKUP_KEEP=%s\nLAST_RUN=%s\n' \
+        "$AUTO_BACKUP_ENABLED" "$AUTO_BACKUP_TIME" "$([[ -n "$AUTO_BACKUP_PASS" ]] && echo 1 || echo 0)" "$AUTO_BACKUP_KEEP" "$last"
+}
+
+case "${1:-}" in
+    create)
+        backup_build "${2:-random}" "${3:-backup}" "${4:-1}" 0 ;;
+    auto)
+        cmd_auto "${2:-}" ;;
+    restore)
+        cmd_restore "${2:-}" "${3:-}" ;;
+    set-auto)
+        cmd_set_auto "${2:-toggle}" ;;
+    set-pass)
+        cmd_set_pass "${2:-}" ;;
+    set-time)
+        cmd_set_time "${2:-}" ;;
+    status)
+        cmd_status ;;
+    *)
+        echo "Usage: tunnel-backup <create [pass|random|-] [prefix] [send_tg:0|1] | auto [--cron] | restore <url_id_or_file> [pass] | set-auto [1|0|toggle] | set-pass <pass|random|-> | set-time <HH:MM|HH> | status>"
+        exit 1 ;;
+esac
