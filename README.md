@@ -25,7 +25,7 @@
 
 ### Opsi 1 — 1 Perintah Langsung *(otomatis masuk `screen`)*
 ```bash
-apt update -y && apt install -y wget screen && wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install bash ./handler-install.sh <namaClient> <yourdomain.com>
+apt update -y && apt install -y wget screen && wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install bash ./handler-install.sh
 ```
 
 ### Opsi 2 — Masuk `screen` Secara Manual
