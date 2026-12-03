@@ -25,17 +25,22 @@
 
 ### Opsi 1 — 1 Perintah Langsung *(otomatis masuk `screen`)*
 ```bash
-apt-get update -y && apt-get install -y wget curl screen ca-certificates && wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install bash ./handler-install.sh
+apt update -y && apt install -y wget screen && wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && screen -S install bash ./handler-install.sh <namaClient> <yourdomain.com>
 ```
 
 ### Opsi 2 — Masuk `screen` Secara Manual
 ```bash
-apt-get update -y && apt-get install -y wget curl screen ca-certificates && screen -S install
+apt update -y && apt install -y wget screen && screen -S install
 ```
 Lalu di dalam sesi `screen`, jalankan:
 ```bash
-wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && bash ./handler-install.sh
+wget -qO handler-install.sh https://raw.githubusercontent.com/WibuKarbit999/tun/main/setup.sh && chmod +x handler-install.sh && bash ./handler-install.sh <namaClient> <yourdomain.com>
 ```
+
+> *Parameter `<namaClient>` dan `<yourdomain.com>` bersifat **opsional**:*
+> - *Jika diisi, nama client langsung terpasang dan SSL Let's Encrypt langsung diterbitkan untuk domain tersebut.*
+> - *Jika dikosongkan (mis. `bash ./handler-install.sh`), instalasi langsung lanjut dengan nama default dan SSL di-skip (bisa diatur nanti via menu `[02] Change Domain`). Gunakan `-` jika hanya ingin mengisi salah satu, mis. `bash ./handler-install.sh - vpn.example.com`.*
+> - *Cukup install `wget` dan `screen` saja — paket lain seperti `ca-certificates`, `curl`, `git`, dan seluruh dependensi akan diinstall otomatis oleh `handler-install.sh`.*
 
 ### Jika Koneksi SSH Terputus di Tengah Instalasi
 Login ulang ke VPS lalu sambungkan kembali ke sesi `screen`:

@@ -68,11 +68,12 @@ systemctl reset-failed xray 2>/dev/null || true
 systemctl restart xray
 
 mkdir -p /etc/tunnel/usage
+CLIENT_VAL="${INSTALL_CLIENT:-wibukarbit}"
 if [[ ! -f /etc/tunnel/config.conf ]]; then
     ISP_VAL=$(curl -s4 --max-time 4 https://ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //' || true)
     cat <<CONFEOF > /etc/tunnel/config.conf
-CLIENT_NAME="wibukarbit"
-SCRIPT_NAME="wibukarbit"
+CLIENT_NAME="${CLIENT_VAL}"
+SCRIPT_NAME="${CLIENT_VAL}"
 THEME="blue"
 BUG_HOST="Masukan_Bug"
 WS_RESPONSE="Switching Protocols"
@@ -90,6 +91,8 @@ AUTO_CLEAN_HOURS=6
 LOW_RAM_MODE=0
 ISP_CACHE="${ISP_VAL}"
 CONFEOF
+elif [[ -n "${INSTALL_CLIENT:-}" ]]; then
+    sed -i "s|^CLIENT_NAME=.*|CLIENT_NAME=\"${CLIENT_VAL}\"|; s|^SCRIPT_NAME=.*|SCRIPT_NAME=\"${CLIENT_VAL}\"|" /etc/tunnel/config.conf 2>/dev/null || true
 fi
 touch /etc/tunnel/ssh-accounts.db /usr/local/etc/xray/accounts.db
 

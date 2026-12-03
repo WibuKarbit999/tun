@@ -15,12 +15,13 @@ fi
 mkdir -p /etc/nginx/ssl /etc/haproxy /var/www/html /var/www/backup
 chmod 711 /var/www/backup
 DOMAIN="yourdomain.com"
+[[ -n "${INSTALL_DOMAIN:-}" ]] && DOMAIN="$INSTALL_DOMAIN"
 LE_DIR=$(find /etc/letsencrypt/live -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -n1 || true)
-if [[ -f /etc/haproxy/fullchain.pem && -f /etc/haproxy/privkey.pem ]]; then
+if [[ -z "${INSTALL_DOMAIN:-}" && -f /etc/haproxy/fullchain.pem && -f /etc/haproxy/privkey.pem ]]; then
     cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem
     ACME_DOMAIN=$(openssl x509 -in /etc/haproxy/fullchain.pem -noout -subject 2>/dev/null | sed -n 's/.*CN *= *\([^,\/]*\).*/\1/p')
     [[ -n "$ACME_DOMAIN" ]] && DOMAIN="$ACME_DOMAIN"
-elif [[ -n "$LE_DIR" && -f "$LE_DIR/fullchain.pem" && -f "$LE_DIR/privkey.pem" ]]; then
+elif [[ -z "${INSTALL_DOMAIN:-}" && -n "$LE_DIR" && -f "$LE_DIR/fullchain.pem" && -f "$LE_DIR/privkey.pem" ]]; then
     DOMAIN=$(basename "$LE_DIR")
     cp "$LE_DIR/fullchain.pem" /etc/haproxy/fullchain.pem
     cp "$LE_DIR/privkey.pem" /etc/haproxy/privkey.pem
@@ -29,7 +30,7 @@ else
     openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
         -keyout /etc/nginx/ssl/server.key \
         -out /etc/nginx/ssl/server.crt \
-        -subj "/C=ID/ST=Jakarta/L=Jakarta/O=VPN/CN=yourdomain.com" > /dev/null 2>&1
+        -subj "/C=ID/ST=Jakarta/L=Jakarta/O=VPN/CN=${DOMAIN}" > /dev/null 2>&1
     cat /etc/nginx/ssl/server.crt /etc/nginx/ssl/server.key > /etc/haproxy/hap.pem
 fi
 chmod 600 /etc/haproxy/hap.pem
@@ -44,6 +45,20 @@ if grep -qi 'unknown directive "http2"' <<< "$NGX_ERR"; then
 fi
 nginx -t
 systemctl enable nginx && systemctl restart nginx
+
+# Jika domain diberikan saat install, langsung terbitkan SSL Let's Encrypt via acme.sh
+if [[ -n "${INSTALL_DOMAIN:-}" && "$INSTALL_DOMAIN" != "yourdomain.com" && -x /root/.acme.sh/acme.sh ]]; then
+    if /root/.acme.sh/acme.sh --issue --server letsencrypt -d "$INSTALL_DOMAIN" -w /var/www/html --force >/dev/null 2>&1; then
+        /root/.acme.sh/acme.sh --install-cert -d "$INSTALL_DOMAIN" \
+            --fullchain-file /etc/haproxy/fullchain.pem \
+            --key-file /etc/haproxy/privkey.pem \
+            --reloadcmd "cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem && chmod 600 /etc/haproxy/hap.pem && (systemctl reload haproxy 2>/dev/null || systemctl restart haproxy)" >/dev/null 2>&1 || true
+        [[ -f /etc/haproxy/fullchain.pem && -f /etc/haproxy/privkey.pem ]] && \
+            cat /etc/haproxy/fullchain.pem /etc/haproxy/privkey.pem > /etc/haproxy/hap.pem && chmod 600 /etc/haproxy/hap.pem
+    else
+        echo "[!] SSL otomatis untuk ${INSTALL_DOMAIN} gagal (cek DNS/port 80); sementara memakai self-signed."
+    fi
+fi
 
 cp "${REPO_DIR}/config/haproxy.cfg" /etc/haproxy/haproxy.cfg
 haproxy -c -f /etc/haproxy/haproxy.cfg

@@ -13,6 +13,13 @@ export NC='\033[0m'
 
 [[ $EUID -ne 0 ]] && echo -e "${RED}Wajib dijalankan sebagai root!${NC}" && exit 1
 
+# Argumen opsional: bash ./handler-install.sh [namaClient] [yourdomain.com]
+INSTALL_CLIENT="${1:-}"
+INSTALL_DOMAIN="${2:-}"
+[[ "$INSTALL_CLIENT" == "-" ]] && INSTALL_CLIENT=""
+[[ "$INSTALL_DOMAIN" == "-" ]] && INSTALL_DOMAIN=""
+export INSTALL_CLIENT INSTALL_DOMAIN
+
 # Deteksi OS & validasi target (Ubuntu 20/22/24/26 | Debian 11/12/13)
 OS_ID=""; OS_VERSION=""; OS_MAJOR=""; OS_PRETTY="Unknown"
 if [[ -r /etc/os-release ]]; then
@@ -93,6 +100,8 @@ echo -e "${CYAN}====================================================${NC}"
 echo -e "  OS        : ${YELLOW}${OS_PRETTY}${NC}"
 echo -e "  IP Server : ${YELLOW}${MY_IP}${NC}"
 echo -e "  Versi     : ${YELLOW}$(cat "${REPO_DIR}/versi" 2>/dev/null || echo 1.0.0)${NC}"
+echo -e "  Client    : ${YELLOW}${INSTALL_CLIENT:-wibukarbit (default)}${NC}"
+echo -e "  Domain    : ${YELLOW}${INSTALL_DOMAIN:-skip (atur nanti via menu)}${NC}"
 echo ""
 
 TOTAL_STEPS=8
